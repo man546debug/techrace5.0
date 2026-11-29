@@ -1,6 +1,6 @@
-# TechRace Flex ECU — distribuição 5.0.16
+# TechRace Flex ECU — distribuição 5.0.17
 
-Pacote: `br.com.anderson.techrace`; versão 5.0.16; código 67; mínimo Android 7 (API 24); destino API 36.
+Pacote: `br.com.anderson.techrace`; versão 5.0.17; código 68; mínimo Android 7 (API 24); destino API 36.
 
 ## Arquivos
 

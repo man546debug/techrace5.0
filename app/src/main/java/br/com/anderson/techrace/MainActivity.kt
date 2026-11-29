@@ -62,6 +62,14 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var generation = 0
     @Volatile private var foreground = false
+    private val recovery = ConnectionRecovery()
+    private val connectionTimeoutExecutor = Executors.newSingleThreadScheduledExecutor()
+    private var connectingTarget: ConnectionTarget? = null
+    private var desiredReading = true
+    private var writeInProgress = false
+    private val permissionPrompts = mutableSetOf<String>()
+    private val automaticReconnectEnabled: Boolean get() = preferences.getBoolean("auto_reconnect", true)
+    private val reconnectTask = Runnable { attemptReconnect() }
     private var connected = false
     private var polling = false
     private var busy = false
@@ -92,6 +100,7 @@ class MainActivity : Activity() {
     private var programmingSensorsView: TextView? = null
     private var programmingStartedAt = 0L
     private var resumePollingAfterProgramming = false
+    private var programmingFailureStreak = 0
     private var liveFailureStreak = 0
     private var mapSecondStageAcknowledged = false
     private var programmingSession: ProgrammingSession? = null
@@ -122,10 +131,14 @@ class MainActivity : Activity() {
                 intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
             }
             if (intent.action == UsbManager.ACTION_USB_DEVICE_DETACHED) {
-                if (device?.deviceId == activeDeviceId) {
-                    disconnect()
-                    toast("USB desconectado")
+                if (device?.deviceId == activeDeviceId || device?.deviceId == pendingDeviceId) {
+                    connectionLost("USB desconectado")
                 }
+                return
+            }
+            if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+                device?.let { permissionPrompts.remove(it.deviceName) }
+                scheduleReconnect(immediate = true)
                 return
             }
             if (intent.action != actionUsbPermission || device?.deviceId != pendingDeviceId) return
@@ -133,7 +146,13 @@ class MainActivity : Activity() {
             if (!foreground || demoMode) return
             if (intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false))
                 openDevice(device ?: return)
-            else toast("Permissão USB negada")
+            else {
+                recovery.stop()
+                connectingTarget = null
+                preferences.edit().putBoolean("connection_wanted", false).apply()
+                dashboard.connectionStatus = "PERMISSÃO USB NEGADA — TOQUE PARA CONECTAR"
+                toast("Permissão USB negada. Toque em Conectar para tentar novamente.")
+            }
         }
     }
 
@@ -169,6 +188,7 @@ class MainActivity : Activity() {
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val filter = IntentFilter(actionUsbPermission).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
         }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, RECEIVER_NOT_EXPORTED)
         else {
@@ -208,8 +228,16 @@ class MainActivity : Activity() {
                 .setPositiveButton("Retomar") { _, _ -> setDemoMode(true) }
                 .setNegativeButton("Modo real") { _, _ ->
                     preferences.edit().putBoolean("demo_mode", false).apply()
+                    restoreRecovery()
+                    scheduleReconnect()
                 }.setCancelable(false).show()
-        }
+        } else restoreRecovery()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (foreground) consumeUsbLaunch()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -233,18 +261,25 @@ class MainActivity : Activity() {
         super.onStart()
         foreground = true
         if (demoMode) queueDemoStart()
+        else {
+            consumeUsbLaunch()
+            scheduleReconnect()
+        }
     }
 
     override fun onStop() {
+        if (connected || connectingTarget != null || pendingDeviceId != null) recovery.lost()
         foreground = false
         stopBluetoothDiscovery()
         handler.removeCallbacks(demoTask)
-        disconnect()
+        handler.removeCallbacks(reconnectTask)
+        disconnectTransport()
         super.onStop()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
+        connectionTimeoutExecutor.shutdown() // pending socket timeout still cancels a blocked connect
         ioExecutor.shutdown() // finish the already queued close operation
         exportExecutor.shutdown() // allow any already-started file save to finish
         unregisterReceiver(receiver)
@@ -260,7 +295,17 @@ class MainActivity : Activity() {
     }
 
     private fun disconnect() {
+        recovery.stop()
+        preferences.edit().putBoolean("connection_wanted", false).apply()
+        handler.removeCallbacks(reconnectTask)
+        disconnectTransport()
+    }
+
+    private fun disconnectTransport() {
         generation++
+        connectingTarget = null
+        writeInProgress = false
+        dashboard.connectionStatus = null
         pendingSerialAction = false
         manualConfirmDialog?.dismiss(); manualConfirmDialog = null
         programmingSession = null
@@ -277,6 +322,7 @@ class MainActivity : Activity() {
         programmingMode = null
         resumePollingAfterProgramming = false
         liveFailureStreak = 0
+        programmingFailureStreak = 0
         mapSecondStageAcknowledged = false
         programmingStatusView = null
         programmingSensorsView = null
@@ -295,6 +341,127 @@ class MainActivity : Activity() {
         snapshotTime = "--"
         moduleReport = "Nenhuma consulta nesta conexão."
         ioExecutor.execute { closePort() }
+    }
+
+    private fun restoreRecovery() {
+        if (!automaticReconnectEnabled || demoMode || !preferences.getBoolean("connection_wanted", false)) return
+        desiredReading = preferences.getBoolean("resume_reading", true)
+        val type = preferences.getString("last_connection_type", null) ?: return
+        if (type != connectionType) return
+        val target = if (type == "bluetooth") {
+            val address = preferences.getString("last_bluetooth_address", null) ?: return
+            ConnectionTarget(type, address = address)
+        } else {
+            val vid = preferences.getInt("last_usb_vid", -1)
+            val pid = preferences.getInt("last_usb_pid", -1)
+            if (vid < 0 || pid < 0) return
+            ConnectionTarget("usb", vid, pid)
+        }
+        recovery.restore(target)
+    }
+
+    private fun scheduleReconnect(immediate: Boolean = false) {
+        handler.removeCallbacks(reconnectTask)
+        if (!foreground || demoMode || !automaticReconnectEnabled || !recovery.recovering ||
+            recovery.inFlight || connectingTarget != null || pendingDeviceId != null) return
+        dashboard.connectionStatus = "TENTANDO RECONECTAR…"
+        handler.postDelayed(reconnectTask, if (immediate) 100L else recovery.delayMs())
+    }
+
+    @Suppress("MissingPermission")
+    private fun attemptReconnect() {
+        if (!foreground || demoMode || !automaticReconnectEnabled || connected ||
+            connectingTarget != null || pendingDeviceId != null || !recovery.beginAttempt()) return
+        val target = recovery.target ?: return
+        if (target.type != connectionType) { recovery.stop(); return }
+        if (target.type == "usb") {
+            val matches = UsbSerialProber.getDefaultProber().findAllDrivers(usbManager)
+                .filter { it.device.vendorId == target.vendorId && it.device.productId == target.productId }
+            when (matches.size) {
+                1 -> requestDevice(matches.single().device)
+                0 -> connectionAttemptFailed("Aguardando o conversor USB")
+                else -> {
+                    recovery.stop()
+                    dashboard.connectionStatus = "SELECIONE O USB EM CONECTAR"
+                }
+            }
+        } else {
+            try {
+                val adapter = bluetoothAdapter()
+                if (adapter == null || !adapter.isEnabled) {
+                    connectionAttemptFailed("Aguardando Bluetooth ligado")
+                    return
+                }
+                connectBluetooth(adapter.getRemoteDevice(target.address))
+            } catch (_: SecurityException) {
+                recovery.stop()
+                dashboard.connectionStatus = "AUTORIZE O BLUETOOTH EM CONECTAR"
+            } catch (e: Exception) { connectionAttemptFailed("Bluetooth: ${e.message}") }
+        }
+    }
+
+    private fun connectionOpened(target: ConnectionTarget) {
+        connectingTarget = null
+        busy = false
+        connected = true
+        dashboard.connected = true
+        dashboard.connectionStatus = null
+        recovery.connected(target)
+        preferences.edit().putBoolean("connection_wanted", true)
+            .putBoolean("resume_reading", desiredReading)
+            .putString("last_connection_type", target.type)
+            .putInt("last_usb_vid", target.vendorId).putInt("last_usb_pid", target.productId)
+            .putString("last_bluetooth_address", target.address).apply()
+        polling = desiredReading
+        dashboard.autoReading = polling
+    }
+
+    private fun connectionAttemptFailed(reason: String) {
+        connectingTarget = null
+        busy = false
+        lastError = reason
+        dashboard.markCommunicationFailure()
+        recovery.failed()
+        if (recovery.recovering && automaticReconnectEnabled) scheduleReconnect()
+        else { dashboard.connectionStatus = "FALHA NA CONEXÃO — TOQUE PARA TENTAR"; toast(reason) }
+    }
+
+    private fun connectionLost(reason: String) {
+        val review = programmingMode != null || writeInProgress || pendingSerialAction
+        recovery.lost()
+        disconnectTransport()
+        lastError = reason
+        if (review) showText("Conexão interrompida",
+            "Confira os ajustes e o estado de programação após reconectar. O comando interrompido não será repetido automaticamente.")
+        scheduleReconnect()
+    }
+
+    private fun consumeUsbLaunch() {
+        if (intent?.action != UsbManager.ACTION_USB_DEVICE_ATTACHED) return
+        val launch = intent
+        setIntent(Intent(this, MainActivity::class.java))
+        if (!foreground || demoMode || !automaticReconnectEnabled || connectionType != "usb") return
+        if (!preferences.getBoolean("connection_wanted", true)) return
+        val supplied = if (Build.VERSION.SDK_INT >= 33)
+            launch.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        else {
+            @Suppress("DEPRECATION")
+            launch.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+        } ?: return
+        // Validate against the current bus, not just an activity extra.
+        val device = usbManager.deviceList[supplied.deviceName] ?: return
+        if (device.deviceId != supplied.deviceId || UsbSerialProber.getDefaultProber().probeDevice(device) == null) return
+        if (connected && activeDeviceId == device.deviceId) return
+        val saved = recovery.target
+        if (saved != null && (saved.type != "usb" || saved.vendorId != device.vendorId || saved.productId != device.productId)) return
+        handler.removeCallbacks(reconnectTask)
+        requestDevice(device)
+    }
+
+    private fun showUsbPermissionHelp() {
+        AlertDialog.Builder(this).setTitle("Permissão USB")
+            .setMessage("Ao conectar o conversor, selecione o TechRace e marque Sempre abrir, se a multimídia oferecer essa opção.\n\nO aplicativo reutiliza a autorização disponível e lembra o último conversor. Após desligar ou desconectar o USB, alguns Androids exigem nova autorização. Essa decisão pertence ao sistema da multimídia.\n\nSe você negar a permissão, as tentativas param. Toque em Conectar para autorizar novamente.")
+            .setPositiveButton("Entendi", null).show()
     }
 
     private fun showProgrammingMenu() {
@@ -429,6 +596,7 @@ class MainActivity : Activity() {
             dashboard.autoReading = false
             handler.removeCallbacks(pollTask)
             busy = true
+            writeInProgress = true
             ioExecutor.execute {
                 var result: ManualMixtureResult? = null
                 var failure: String? = null
@@ -494,6 +662,7 @@ class MainActivity : Activity() {
                 handler.post {
                     if (!valid(token) || demoMode) return@post
                     busy = false
+                    writeInProgress = false
                     if (cancelled) {
                         toast("Alteração cancelada; nenhum valor foi gravado")
                     } else if (errorMessage != null || completed == null) {
@@ -716,8 +885,14 @@ class MainActivity : Activity() {
                         if (data == null) "\nFalha ao consultar a central. Etapa atual não confirmada." else "")
                 }
                 if (data == null) {
+                    programmingFailureStreak++
+                    if (programmingFailureStreak >= 3) {
+                        connectionLost("Comunicação interrompida durante a programação")
+                        return@post
+                    }
                     programmingStatusView?.text = "Falha ao consultar a central: $err.\nA conclusão ainda não foi confirmada."
                 } else {
+                    programmingFailureStreak = 0
                     programmingRuntimeFlags = data
                     val stage = programmingSession?.update(data)
                     programmingStatusView?.text = when (stage) {
@@ -1334,6 +1509,7 @@ class MainActivity : Activity() {
     }
 
     private fun writeModuleSettings(settings: ByteArray, resume: Boolean, rpmFactorToSave: Double) {
+        writeInProgress = true
         val token = generation
         busy = true
         polling = false
@@ -1353,6 +1529,7 @@ class MainActivity : Activity() {
             handler.post {
                 if (!valid(token)) return@post
                 busy = false
+                writeInProgress = false
                 if (err != null || result == null) {
                     toast("Falha ao gravar ajustes: ${err ?: "verificação inválida"}")
                 } else {
@@ -1378,7 +1555,9 @@ class MainActivity : Activity() {
             "Ler uma vez", "Desconectar", "Sobre",
             "Consultar versão do firmware", "Ler configurações EEPROM",
             "Ver última configuração lida", "RAM adicional (experimental, valores brutos)",
-            "Fator RPM e intervalo de leitura", "Exportar telemetria CSV", "Limpar histórico de leituras"
+            "Fator RPM e intervalo de leitura", "Exportar telemetria CSV", "Limpar histórico de leituras",
+            "Reconexão automática: ${if (automaticReconnectEnabled) "ativada" else "desativada"}",
+            "Permissão USB e abertura automática"
         )
         val padding = (16 * resources.displayMetrics.density).toInt()
         val header = LinearLayout(this).apply {
@@ -1414,6 +1593,8 @@ class MainActivity : Activity() {
                     if (demoMode || !connected) toast("Conecte o leitor em modo real")
                     else {
                         polling = !polling
+                        desiredReading = polling
+                        preferences.edit().putBoolean("resume_reading", desiredReading).apply()
                         dashboard.autoReading = polling
                         handler.removeCallbacks(pollTask)
                         if (polling && !busy) handler.post(pollTask)
@@ -1432,6 +1613,13 @@ class MainActivity : Activity() {
                 11 -> showLocalAdjustments()
                 12 -> exportDocument("techrace-telemetria.csv", "text/csv", csvContent())
                 13 -> { csvRows.clear(); toast("Histórico de leituras limpo") }
+                14 -> {
+                    val enabled = !automaticReconnectEnabled
+                    preferences.edit().putBoolean("auto_reconnect", enabled).apply()
+                    if (enabled) { restoreRecovery(); scheduleReconnect() }
+                    else { recovery.stop(); handler.removeCallbacks(reconnectTask); dashboard.connectionStatus = null }
+                }
+                15 -> showUsbPermissionHelp()
             }
         }.create()
         pdfButton.setOnClickListener {
@@ -1594,12 +1782,15 @@ class MainActivity : Activity() {
 
     private fun setDemoMode(enabled: Boolean) {
         handler.removeCallbacks(demoTask)
-        disconnect()
+        recovery.stop()
+        handler.removeCallbacks(reconnectTask)
+        disconnectTransport()
         demoMode = enabled
         dashboard.demoMode = false
         preferences.edit().putBoolean("demo_mode", enabled).apply()
         demoTick = 0
         if (enabled) queueDemoStart()
+        else { restoreRecovery(); scheduleReconnect() }
     }
 
     private fun queueDemoStart() {
@@ -1658,7 +1849,7 @@ class MainActivity : Activity() {
                 dashboard.connectionLabel = if (which == 1) "BLUETOOTH" else "USB OTG"
                 dashboard.invalidate()
                 dialog.dismiss()
-                if (connected) disconnect()
+                disconnect()
                 toast("Conexão: ${names[which]}")
                 if (which == 1) showBluetoothDevices()
             }.setNegativeButton("Cancelar", null).show()
@@ -1768,24 +1959,31 @@ class MainActivity : Activity() {
     @Suppress("MissingPermission")
     private fun connectBluetooth(device: BluetoothDevice) {
         if (demoMode || !foreground) return
-        disconnect()
+        if (connectingTarget != null) return
+        disconnectTransport()
+        connectingTarget = ConnectionTarget("bluetooth", address = device.address)
+        busy = true
+        dashboard.connectionStatus = "CONECTANDO BLUETOOTH…"
         val token = generation
         ioExecutor.execute {
+            if (!valid(token)) return@execute
             var socket: BluetoothSocket? = null
             try {
-                socket = device.createRfcommSocketToServiceRecord(
+                val connectingSocket = device.createRfcommSocketToServiceRecord(
                     UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
                 )
-                socket.connect()
-                if (!valid(token)) { socket.close(); return@execute }
-                transport = BluetoothSppTransport(socket)
+                socket = connectingSocket
+                // BluetoothSocket.close is the Android-supported cancellation for blocked connect().
+                val timeout = connectionTimeoutExecutor.schedule({
+                    try { connectingSocket.close() } catch (_: Exception) { }
+                }, 12, java.util.concurrent.TimeUnit.SECONDS)
+                try { connectingSocket.connect() } finally { timeout.cancel(false) }
+                if (!valid(token)) { connectingSocket.close(); return@execute }
+                transport = BluetoothSppTransport(connectingSocket)
                 activeBluetoothAddress = device.address
                 handler.post {
                     if (valid(token) && !demoMode) {
-                        connected = true
-                        dashboard.connected = true
-                        polling = true
-                        dashboard.autoReading = true
+                        connectionOpened(ConnectionTarget("bluetooth", address = device.address))
                         queryModule(0)
                     }
                 }
@@ -1793,9 +1991,7 @@ class MainActivity : Activity() {
                 try { socket?.close() } catch (_: Exception) {}
                 handler.post {
                     if (valid(token)) {
-                        lastError = "Erro Bluetooth: ${e.message}"
-                        dashboard.markCommunicationFailure()
-                        toast(lastError)
+                        connectionAttemptFailed("Erro Bluetooth: ${e.message}")
                     }
                 }
             }
@@ -1803,13 +1999,24 @@ class MainActivity : Activity() {
     }
 
     private fun connectSelected() {
+        if (connectingTarget != null || pendingDeviceId != null) return
+        handler.removeCallbacks(reconnectTask)
+        recovery.pauseForSelection()
+        permissionPrompts.clear()
+        desiredReading = true
         if (connectionType == "bluetooth") showBluetoothDevices() else findAndConnect()
     }
 
     private fun requestDevice(device: UsbDevice) {
-        if (demoMode || !foreground) return
+        if (demoMode || !foreground || pendingDeviceId != null || connectingTarget != null) return
         if (usbManager.hasPermission(device)) openDevice(device)
         else {
+            if (!permissionPrompts.add(device.deviceName)) {
+                recovery.stop()
+                dashboard.connectionStatus = "AUTORIZE O USB EM CONECTAR"
+                return
+            }
+            dashboard.connectionStatus = "AGUARDANDO PERMISSÃO USB"
             pendingDeviceId = device.deviceId
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
@@ -1820,8 +2027,11 @@ class MainActivity : Activity() {
     }
 
     private fun openDevice(device: UsbDevice) {
-        if (demoMode || !foreground) return
-        disconnect()
+        if (demoMode || !foreground || connectingTarget != null) return
+        disconnectTransport()
+        connectingTarget = ConnectionTarget("usb", device.vendorId, device.productId)
+        busy = true
+        dashboard.connectionStatus = "CONECTANDO USB…"
         val token = generation
         activeDeviceId = device.deviceId
         ioExecutor.execute {
@@ -1843,10 +2053,7 @@ class MainActivity : Activity() {
                 if (!valid(token)) { closePort(); return@execute }
                 handler.post {
                     if (valid(token) && !demoMode) {
-                        connected = true
-                        dashboard.connected = true
-                        polling = true
-                        dashboard.autoReading = true
+                        connectionOpened(ConnectionTarget("usb", device.vendorId, device.productId))
                         queryModule(0) // Read firmware version before first live query.
                     }
                 }
@@ -1854,9 +2061,7 @@ class MainActivity : Activity() {
                 closePort()
                 handler.post {
                     if (valid(token)) {
-                        lastError = "Erro USB: ${e.message}"
-                        dashboard.markCommunicationFailure()
-                        toast(lastError)
+                        connectionAttemptFailed("Erro USB: ${e.message}")
                     }
                 }
             }
@@ -1909,6 +2114,7 @@ class MainActivity : Activity() {
                     val payload = response.payload()
                     if (failure == null && payload != null) {
                         liveFailureStreak = 0
+                        recovery.healthy()
                         val data = TechRaceDecoder.decode(payload, rpmCalibration)
                         lastData = data
                         dashboard.updateData(data)
@@ -1922,9 +2128,7 @@ class MainActivity : Activity() {
                         dashboard.markCommunicationFailure()
                         liveFailureStreak++
                         if (liveFailureStreak >= MAX_LIVE_FAILURES_BEFORE_PAUSE) {
-                            polling = false
-                            dashboard.autoReading = false
-                            toast("Leitura pausada após $liveFailureStreak falhas: $lastError")
+                            connectionLost("Sem resposta válida da central após $liveFailureStreak tentativas")
                         }
                     }
                     if (polling) handler.postDelayed(pollTask, pollingIntervalMs)
@@ -1939,6 +2143,10 @@ class MainActivity : Activity() {
             Modo: ${if (demoMode) "DEMO" else "REAL"}
             Conexão: ${if (connectionType == "bluetooth") "Bluetooth SPP" else "USB OTG"}
             APK: ${BuildConfig.VERSION_NAME}
+            Reconexão automática: $automaticReconnectEnabled
+            Recuperando conexão: ${recovery.recovering}
+            Tentativas de reconexão: ${recovery.attempts}
+            USB VID/PID salvo: ${preferences.getInt("last_usb_vid", -1)} / ${preferences.getInt("last_usb_pid", -1)}
             Programação ativa: ${programmingMode?.label ?: "não"}
             Último estado RAM 0x63: ${programmingRuntimeFlags?.let { "0x%02X".format(it) } ?: "não consultado"}
             Firmware: $firmwareVersion

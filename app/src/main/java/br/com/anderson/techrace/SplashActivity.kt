@@ -13,7 +13,13 @@ class SplashActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val openDashboard = Runnable {
         if (!isFinishing && !isDestroyed) {
-            startActivity(Intent(this, MainActivity::class.java))
+            startActivity(Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                if (intent?.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+                    action = intent.action
+                    intent.extras?.let { putExtras(it) }
+                }
+            })
             finish()
         }
     }

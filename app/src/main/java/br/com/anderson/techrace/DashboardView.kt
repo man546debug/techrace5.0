@@ -16,6 +16,8 @@ class DashboardView(context: Context) : View(context) {
     var onNavClick: ((Nav) -> Unit)? = null
     var onUsbClick: (() -> Unit)? = null
     var connectionLabel: String = "USB OTG"
+    var connectionStatus: String? = null
+        set(value) { field = value; invalidate() }
 
     private val bg = Color.rgb(6, 9, 11)
     private val panel = Color.rgb(11, 15, 18)
@@ -259,7 +261,7 @@ class DashboardView(context: Context) : View(context) {
             demoMode -> "MODO DEMONSTRAÇÃO"
             connected && communicationOk -> "LEITURA VALIDADA"
             connected -> "$connectionLabel SEM LEITURA VÁLIDA"
-            else -> "MÓDULO DESCONECTADO"
+            else -> connectionStatus ?: "MÓDULO DESCONECTADO"
         }
         fittedText(c, status, RectF(middle + 27, b.top + 8, b.right - 20, b.bottom - 8), 27f, statusColor, maxLines = 2)
     }
@@ -270,7 +272,7 @@ class DashboardView(context: Context) : View(context) {
             demoMode -> "DEMO: DADOS SIMULADOS"
             connected && !communicationOk -> "LEITURA INVÁLIDA / ANTIGA"
             connected -> "$connectionLabel — CONECTADO"
-            else -> "TOQUE PARA CONECTAR"
+            else -> connectionStatus ?: "TOQUE PARA CONECTAR"
         }
         fittedText(c, label, RectF(b.left + 22, b.top + 4, b.left + b.width * .76f, b.bottom - 4), 25f,
             if (demoMode) yellow else if (connected) green else yellow)

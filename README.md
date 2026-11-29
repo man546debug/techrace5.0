@@ -1,7 +1,18 @@
-# TechRace Android V5.0.16 — USB OTG, Bluetooth e ajustes
+# TechRace Android V5.0.17 — USB OTG, Bluetooth e ajustes
 
 Projeto Android em Kotlin baseado nos fontes originais fornecidos do software TechRace para Windows.
-Versão 5.0.16, versionCode 67, pacote `br.com.anderson.techrace`.
+Versão 5.0.17, versionCode 68, pacote `br.com.anderson.techrace`.
+
+## Conexão e reconexão na V5.0.17
+
+- Após conectar pela primeira vez, lembra o conversor USB (VID/PID) ou endereço Bluetooth e o estado da leitura contínua.
+- Reabre o último transporte após desconexão ou três falhas consecutivas de leitura; retoma a leitura se ela estava ativa. Intervalos progressivos: 1, 2, 5, 10 e até 30 segundos. A abertura do adaptador sem resposta válida da ECU não zera o intervalo.
+- Recupera ao voltar ao aplicativo e no próximo início, enquanto estiver visível. Não instala serviço em segundo plano nem recebe BOOT_COMPLETED.
+- Desconectar manualmente, negar permissão ou desativar a opção impede novas tentativas. Em Configurações, use Reconexão automática para controlar a função.
+- USB: usa a autorização já concedida, evita diálogos duplicados e registra o app como opção de abertura dos conversores comuns FTDI, CP210x, PL2303, CH340/341 e CDC ACM. A persistência da associação depende do Android da multimídia; o app não pode se conceder permissão USB permanente.
+- Não escolhe automaticamente entre dois USBs com os mesmos VID/PID. Bluetooth reutiliza o endereço salvo e cancela uma abertura bloqueada após 12 segundos.
+- A recuperação nunca reenvia gravações ou comandos MAP/RPM/mistura. Se a comunicação cair durante uma programação, o app pede que seu estado seja conferido após reconectar.
+- Mantém as melhorias anteriores de programação, mistura, PDF, menus, layout e tela ligada.
 
 ## Distribuição na V5.0.16
 
