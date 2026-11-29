@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.*
 import android.view.MotionEvent
 import android.view.View
+import android.os.SystemClock
+import android.view.ViewConfiguration
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -44,6 +46,16 @@ class DashboardView(context: Context) : View(context) {
         set(value) { field = value; invalidate() }
     var autoReading: Boolean = false
         set(value) { field = value; invalidate() }
+    enum class GaugeMode { RPM, ECONOMY }
+    var gaugeMode: GaugeMode = GaugeMode.RPM
+        private set
+    private val economy = EconomyIndicator()
+    private var economyReading = EconomyIndicator.Reading(null, "SEM DADOS")
+    private var lastEconomySampleAt = 0L
+    private var gaugeTouchX = 0f
+    private var gaugeTouchY = 0f
+    private var gaugeTouchStarted = false
+    private val gaugeTouchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var hasData = false
     var rpm = 0.0
         private set
@@ -80,6 +92,8 @@ class DashboardView(context: Context) : View(context) {
     private var selectedNav = Nav.MONITOR
 
     fun updateData(data: TechRaceLiveData) {
+        lastEconomySampleAt = SystemClock.elapsedRealtime()
+        economyReading = economy.update(data.rpm, data.injectionMs, lastEconomySampleAt)
         rpm = data.rpm
         injectionMs = data.injectionMs
         correction = data.correctionPercent
@@ -116,6 +130,9 @@ class DashboardView(context: Context) : View(context) {
 
     fun clearDemoData() {
         hasData = false
+        economy.reset()
+        economyReading = EconomyIndicator.Reading(null, "SEM DADOS")
+        lastEconomySampleAt = 0L
         rpm = 0.0
         injectionMs = 0.0
         correction = 0.0
@@ -288,7 +305,9 @@ class DashboardView(context: Context) : View(context) {
         c.translate(b.left + (b.width - 560 * scale) / 2, b.top + (b.height - 453 * scale) / 2)
         c.scale(scale, scale)
         c.translate(-12f, -205f)
-        drawRpmGauge(c, background = false)
+        if (gaugeMode == GaugeMode.RPM) drawRpmGauge(c, background = false)
+        else drawEconomyGauge(c)
+        drawGaugeSelector(c)
         c.restore()
     }
 
@@ -381,17 +400,65 @@ class DashboardView(context: Context) : View(context) {
         }
     }
 
+    fun selectGauge(mode: GaugeMode) {
+        gaugeMode = mode
+        invalidate()
+    }
+
+    private fun gaugePoint(x: Float, y: Float): Pair<Float, Float>? {
+        val b = layout?.gauge ?: return null
+        val scale = min(b.width / 560f, b.height / 453f)
+        if (scale <= 0) return null
+        return Pair((x - b.left - (b.width - 560 * scale) / 2) / scale + 12f,
+            (y - b.top - (b.height - 453 * scale) / 2) / scale + 205f)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.action != MotionEvent.ACTION_UP) return true
         val geometry = layout ?: return true
         val x = event.x / drawScale
         val y = event.y / drawScale
-        if (geometry.connection.contains(x, y)) { performClick(); onUsbClick?.invoke(); return true }
-        geometry.navIndexAt(x, y)?.let { index ->
-            performClick()
-            selectedNav = Nav.entries[index]
-            invalidate()
-            onNavClick?.invoke(selectedNav)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                gaugeTouchStarted = geometry.gauge.contains(x, y)
+                gaugeTouchX = event.x
+                gaugeTouchY = event.y
+                if (gaugeTouchStarted) parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                gaugeTouchStarted = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val dx = event.x - gaugeTouchX
+                val dy = event.y - gaugeTouchY
+                if (gaugeTouchStarted) {
+                    gaugeTouchStarted = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    if (abs(dx) > max(gaugeTouchSlop.toFloat(), 32f * drawScale) && abs(dx) > abs(dy) * 1.5f) {
+                        performClick()
+                        selectGauge(if (gaugeMode == GaugeMode.RPM) GaugeMode.ECONOMY else GaugeMode.RPM)
+                        return true
+                    }
+                    if (abs(dx) > gaugeTouchSlop || abs(dy) > gaugeTouchSlop) return true
+                }
+                if (geometry.gauge.contains(x, y)) {
+                    val point = gaugePoint(x, y)
+                    if (point != null && point.second in 594f..647f && point.first in 172f..408f) {
+                        performClick()
+                        selectGauge(if (point.first < 290f) GaugeMode.RPM else GaugeMode.ECONOMY)
+                    }
+                    return true
+                }
+                if (geometry.connection.contains(x, y)) { performClick(); onUsbClick?.invoke(); return true }
+                geometry.navIndexAt(x, y)?.let { index ->
+                    performClick()
+                    selectedNav = Nav.entries[index]
+                    invalidate()
+                    onNavClick?.invoke(selectedNav)
+                }
+            }
         }
         return true
     }
@@ -455,9 +522,76 @@ class DashboardView(context: Context) : View(context) {
         val maxTxt = if (rpmMax <= 0) "---" else rpmMax.roundToInt().toString()
         tinyPill(c, 28f, 598f, 130f, 41f, "MÍN: $minTxt")
         tinyPill(c, 422f, 598f, 132f, 41f, "MÁX: $maxTxt")
-        circle(c, 260f, 620f, 7f, red)
-        circle(c, 289f, 620f, 7f, Color.DKGRAY)
-        circle(c, 318f, 620f, 7f, Color.DKGRAY)
+    }
+
+    private fun drawGaugeSelector(c: Canvas) {
+        roundPanel(c, 172f, 594f, 236f, 53f, 12f)
+        val selectedLeft = if (gaugeMode == GaugeMode.RPM) 175f else 290f
+        paint.style = Paint.Style.FILL
+        paint.color = Color.rgb(43, 52, 59)
+        c.drawRoundRect(selectedLeft, 597f, selectedLeft + 115f, 644f, 9f, 9f, paint)
+        text(c, "RPM", 232f, 628f, 18f, if (gaugeMode == GaugeMode.RPM) white else muted, Paint.Align.CENTER, true)
+        text(c, "ECONOMIA", 348f, 628f, 17f, if (gaugeMode == GaugeMode.ECONOMY) green else muted, Paint.Align.CENTER, true)
+    }
+
+    private fun drawEconomyGauge(c: Canvas) {
+        val now = SystemClock.elapsedRealtime()
+        val fresh = hasData && (connected || demoMode) && communicationOk && now - lastEconomySampleAt < 4000L
+        val demand = if (fresh) economyReading.demand else null
+        val label = when {
+            !connected && !demoMode -> "SEM CONEXÃO"
+            !fresh -> "SEM LEITURA"
+            else -> economyReading.label
+        }
+        val cx = 287f
+        val cy = 478f
+        val radius = 205f
+        val start = 200f
+        val sweep = 140f
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 24f
+        paint.strokeCap = Paint.Cap.BUTT
+        paint.color = green
+        c.drawArc(cx-radius, cy-radius, cx+radius, cy+radius, start, sweep * .45f, false, paint)
+        paint.color = yellow
+        c.drawArc(cx-radius, cy-radius, cx+radius, cy+radius, start + sweep * .45f, sweep * .35f, false, paint)
+        paint.color = red
+        c.drawArc(cx-radius, cy-radius, cx+radius, cy+radius, start + sweep * .80f, sweep * .20f, false, paint)
+        for (i in 0..20) {
+            val ang = Math.toRadians((start + sweep * i / 20f).toDouble())
+            val inner = radius - if (i % 5 == 0) 32f else 22f
+            paint.strokeWidth = if (i % 5 == 0) 3f else 1.5f
+            paint.color = white
+            c.drawLine(cx + cos(ang).toFloat()*inner, cy + sin(ang).toFloat()*inner,
+                cx + cos(ang).toFloat()*(radius-15), cy + sin(ang).toFloat()*(radius-15), paint)
+        }
+        paint.style = Paint.Style.FILL
+        text(c, "ECONOMY", cx, 390f, 33f, white, Paint.Align.CENTER, true)
+        text(c, "TECHRACE", cx, 418f, 17f, muted, Paint.Align.CENTER)
+        text(c, "+ ECONÔMICO", 140f, 459f, 17f, green, Paint.Align.CENTER)
+        text(c, "+ CONSUMO", 442f, 459f, 17f, yellow, Paint.Align.CENTER)
+        // No speed signal exists in TechRace telemetry: this is a relative fuel-demand
+        // index, not km/L, injector duty cycle, or Fiat's proprietary algorithm.
+        val angle = if (demand == null) 90.0 else start + sweep * demand
+        val radians = Math.toRadians(angle)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 7f
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.color = if (demand == null) muted else red
+        c.drawLine(cx, cy, cx + cos(radians).toFloat()*(if (demand == null) 28f else 167f), cy + sin(radians).toFloat()*(if (demand == null) 28f else 167f), paint)
+        paint.strokeCap = Paint.Cap.BUTT
+        circle(c, cx, cy, 14f, white)
+        circle(c, cx, cy, 7f, border)
+        val statusColor = when {
+            demand == null -> muted
+            demand < .45 -> green
+            demand < .80 -> yellow
+            else -> red
+        }
+        text(c, label, cx, 544f, 25f, statusColor, Paint.Align.CENTER, true)
+        text(c, "TENDÊNCIA DE CONSUMO", cx, 577f, 18f, muted, Paint.Align.CENTER)
+        // Repaint once the last sample expires, even if telemetry stops entirely.
+        if (fresh) postInvalidateDelayed((4000L - (now - lastEconomySampleAt)).coerceAtLeast(1L))
     }
 
     private fun drawMiniGraph(c:Canvas, r:RectF, q:ArrayDeque<Float>, minV:Float,maxV:Float,color:Int) {
