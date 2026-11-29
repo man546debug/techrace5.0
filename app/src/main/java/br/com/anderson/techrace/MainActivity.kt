@@ -213,7 +213,7 @@ class MainActivity : Activity() {
             onNavClick = { nav ->
                 when (nav) {
                     DashboardView.Nav.MONITOR -> Unit
-                    DashboardView.Nav.AJUSTES -> showModuleMenu()
+                    DashboardView.Nav.AJUSTES -> showAdjustments()
                     DashboardView.Nav.PROGRAMACAO -> showProgrammingMenu()
                     DashboardView.Nav.DIAGNOSTICO -> showDiagnostics()
                     DashboardView.Nav.CONFIG -> showConfig()
@@ -1146,6 +1146,7 @@ class MainActivity : Activity() {
         dashboard.autoReading = false
         handler.removeCallbacks(pollTask)
         busy = true
+        toast("Lendo configurações da ECU…")
         ioExecutor.execute {
             var bytes: ByteArray? = null
             var failure: String? = null
@@ -1160,62 +1161,18 @@ class MainActivity : Activity() {
                 if (!valid(token)) return@post
                 busy = false
                 if (err != null || data == null) {
-                    toast("Não foi possível ler a EEPROM: ${err ?: "resposta inválida"}. Você pode salvar no telefone e tentar ler novamente.")
+                    toast("Não foi possível ler a EEPROM: ${err ?: "resposta inválida"}. Você pode salvar no telefone e reabrir Ajustes para tentar novamente.")
                     val fallback = draft?.let(::ModuleSettings) ?: ModuleSettings.editableDefaults(rpmCalibration)
                     settingsSnapshot = fallback
                     settingsTime = if (draft != null) "Rascunho local; ECU ainda não lida" else "Falha de leitura da ECU"
                     showModuleAdjustmentEditor(fallback, resume, canWriteToEcu = false)
                     return@post
                 }
-                val current = ModuleSettings(data)
-                val settings = draft?.let {
-                    ModuleSettings(ModuleSettings.mergeEditableDraft(current.raw, it))
-                } ?: current
+                val settings = ModuleSettings(data)
                 settingsSnapshot = settings
-                settingsTime = if (draft != null) "EEPROM atual + rascunho local" else
-                    java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+                settingsTime = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
                 dashboard.updateProgrammingFlags(settings.mapFlag, settings.rpmFlag)
                 showModuleAdjustmentEditor(settings, resume)
-            }
-        }
-    }
-
-    private fun readSettingsForEditor(resumeLiveRead: Boolean, fallback: ModuleSettings) {
-        if (demoMode || !connected || !foreground) {
-            toast("Conecte a central em modo real para ler a programação")
-            return
-        }
-        if (busy || pendingSerialAction || programmingMode != null) { toast("Conclua a operação atual primeiro"); return }
-        val token = generation
-        busy = true
-        polling = false
-        dashboard.autoReading = false
-        handler.removeCallbacks(pollTask)
-        ioExecutor.execute {
-            var data: ByteArray? = null
-            var failure: String? = null
-            try {
-                val response = rawExchange(TechRaceProtocol.READ_SETTINGS, token, attempts = 2)
-                data = TechRaceProtocol.extractResponse(response, 1, 25)
-                    ?: error("Resposta de EEPROM inválida")
-            } catch (e: Exception) { failure = e.message ?: "Falha de leitura" }
-            val result = data
-            val errorMessage = failure
-            handler.post {
-                if (!valid(token)) return@post
-                busy = false
-                if (result == null || errorMessage != null) {
-                    toast("Falha ao ler programação: ${errorMessage ?: "resposta inválida"}. O rascunho continua salvo no telefone.")
-                    showModuleAdjustmentEditor(fallback, resumeLiveRead, canWriteToEcu = false)
-                    return@post
-                }
-                val settings = ModuleSettings(result)
-                settingsSnapshot = settings
-                settingsTime = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault())
-                    .format(java.util.Date())
-                dashboard.updateProgrammingFlags(settings.mapFlag, settings.rpmFlag)
-                toast("Programação lida da central")
-                showModuleAdjustmentEditor(settings, resumeLiveRead)
             }
         }
     }
@@ -1362,21 +1319,16 @@ class MainActivity : Activity() {
         val scroll = ScrollView(this).apply { addView(box) }
         val canWriteNow = canWriteToEcu && connected && foreground && !demoMode
         val infoMessage = if (canWriteNow) {
-            if (loadLocalSettingsDraft() != null) "Rascunho local. Revise os valores e grave na ECU."
-            else "Leitura da ECU: $settingsTime."
+            "Leitura da ECU: $settingsTime."
         } else if (connected && foreground && !demoMode) {
-            "Leitura da EEPROM não confirmada. Você pode salvar no telefone; tente ler novamente antes de gravar na ECU."
+            "Leitura da EEPROM não confirmada. Você pode salvar no telefone; reabra Ajustes para tentar ler novamente antes de gravar na ECU."
         } else "Edição disponível sem conexão. Salvará os valores neste telefone; conecte a ECU para gravá-los."
-        val readButton = Button(this).apply { text = "Ler programação da central" }
         val saveButton = Button(this).apply {
             text = if (canWriteNow) "Gravar alterações na central" else "Salvar ajustes no celular"
         }
         val editorLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(20, 0, 20, 0)
-            addView(readButton, LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ))
             addView(saveButton, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ))
@@ -1389,21 +1341,6 @@ class MainActivity : Activity() {
             .setView(editorLayout).setNegativeButton("Cancelar") { _, _ -> if (resumeLiveRead) resumePolling() }
             .create()
         dialog.setOnShowListener {
-            readButton.setOnClickListener {
-                if (demoMode || !connected || !foreground) {
-                    toast("Conecte a central em modo real para ler a programação")
-                } else {
-                    AlertDialog.Builder(this)
-                        .setTitle("Ler programação da central?")
-                        .setMessage("Os valores digitados nesta tela serão descartados. A leitura mostrará o que está gravado agora na ECU.")
-                        .setPositiveButton("Ler agora") { _, _ ->
-                            dialog.dismiss()
-                            readSettingsForEditor(resumeLiveRead, settings)
-                        }
-                        .setNegativeButton("Continuar editando", null)
-                        .show()
-                }
-            }
             saveButton.setOnClickListener {
                 try {
                     val coldTime = number("coldTime")
@@ -1564,7 +1501,8 @@ class MainActivity : Activity() {
             "Ver última configuração lida", "RAM adicional (experimental, valores brutos)",
             "Fator RPM e intervalo de leitura", "Exportar telemetria CSV", "Limpar histórico de leituras",
             "Reconexão automática: ${if (automaticReconnectEnabled) "ativada" else "desativada"}",
-            "Permissão USB e abertura automática"
+            "Permissão USB e abertura automática",
+            "Registrar abastecimento"
         )
         val padding = (16 * resources.displayMetrics.density).toInt()
         val header = LinearLayout(this).apply {
@@ -1627,6 +1565,7 @@ class MainActivity : Activity() {
                     else { recovery.stop(); handler.removeCallbacks(reconnectTask); dashboard.connectionStatus = null }
                 }
                 15 -> showUsbPermissionHelp()
+                16 -> showFuelingDialog()
             }
         }.create()
         pdfButton.setOnClickListener {
@@ -2191,19 +2130,6 @@ class MainActivity : Activity() {
             .setView(ScrollView(this).apply { addView(view) })
             .setPositiveButton("Fechar", null)
             .setNeutralButton("Exportar TXT") { _, _ -> exportDocument("techrace-diagnostico.txt", "text/plain", body) }.show()
-    }
-
-    private fun showModuleMenu() {
-        val items = arrayOf(
-            "Ajustar ECU: partida a frio, temperaturas, aceleração, RPM e Lambda",
-            "Registrar abastecimento"
-        )
-        AlertDialog.Builder(this).setTitle("Ajustes").setItems(items) { _, index ->
-            when (index) {
-                0 -> showAdjustments()
-                1 -> showFuelingDialog()
-            }
-        }.show()
     }
 
     private fun showRamQueryConfirmation() {
