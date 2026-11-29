@@ -118,6 +118,20 @@ class ReconnectFlowTest {
         } finally { controller.pause().stop().destroy() }
     }
 
+    @Test fun reenablingRecoveryWhileConnectedWaitsForAnActualDrop() {
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            call(activity, "connectionOpened", ConnectionTarget("usb", 0x0403, 0x6001))
+            val recovery = get(activity, "recovery") as ConnectionRecovery
+            recovery.stop()
+            call(activity, "restoreRecovery")
+            assertFalse(recovery.recovering)
+            call(activity, "connectionLost", "power off")
+            assertTrue(recovery.recovering)
+        } finally { controller.pause().stop().destroy() }
+    }
+
     @Test fun existingUsbPermissionIsReusedWithoutAnotherSystemPrompt() {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()

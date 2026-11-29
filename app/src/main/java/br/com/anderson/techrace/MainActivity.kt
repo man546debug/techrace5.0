@@ -357,7 +357,7 @@ class MainActivity : Activity() {
             if (vid < 0 || pid < 0) return
             ConnectionTarget("usb", vid, pid)
         }
-        recovery.restore(target)
+        if (connected) recovery.connected(target) else recovery.restore(target)
     }
 
     private fun scheduleReconnect(immediate: Boolean = false) {
@@ -454,6 +454,11 @@ class MainActivity : Activity() {
         if (connected && activeDeviceId == device.deviceId) return
         val saved = recovery.target
         if (saved != null && (saved.type != "usb" || saved.vendorId != device.vendorId || saved.productId != device.productId)) return
+        if (usbManager.deviceList.values.count { it.vendorId == device.vendorId && it.productId == device.productId } != 1) {
+            recovery.stop()
+            dashboard.connectionStatus = "SELECIONE O USB EM CONECTAR"
+            return
+        }
         handler.removeCallbacks(reconnectTask)
         requestDevice(device)
     }
@@ -741,6 +746,7 @@ class MainActivity : Activity() {
         handler.removeCallbacks(pollTask)
         handler.removeCallbacks(programmingStatusTask)
         busy = true
+        writeInProgress = true
         val token = generation
         val tx = if (mode == ProgrammingMode.SONDA_RPM)
             TechRaceProtocol.PROGRAM_SONDA_RPM else TechRaceProtocol.PROGRAM_MAP
@@ -764,6 +770,7 @@ class MainActivity : Activity() {
             handler.post {
                 if (!valid(token) || demoMode) return@post
                 busy = false
+                writeInProgress = false
                 if (err != null) {
                     lastError = "Programação ${mode.label}: $err"
                     dashboard.markCommunicationFailure()
