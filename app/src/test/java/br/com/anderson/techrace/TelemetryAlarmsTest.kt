@@ -39,6 +39,10 @@ class TelemetryAlarmsTest {
             val inputs = widgets.filterIsInstance<EditText>()
             inputs.single { it.contentDescription.toString().contains("Temperatura") }.setText("103")
             inputs.single { it.contentDescription.toString().contains("RPM") }.setText("5200")
+            val volumes = widgets.filterIsInstance<SeekBar>()
+            assertEquals(2, volumes.size)
+            volumes.single { it.contentDescription.toString().contains("Temperatura") }.progress = 35
+            volumes.single { it.contentDescription.toString().contains("RPM") }.progress = 70
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             assertFalse(dialog.isShowing)
         } finally { first.pause().stop().destroy() }
@@ -49,6 +53,8 @@ class TelemetryAlarmsTest {
             assertFalse(widgets.filterIsInstance<CheckBox>().single { it.text.contains("RPM") }.isChecked)
             assertEquals("103", widgets.filterIsInstance<EditText>().single { it.contentDescription.toString().contains("Temperatura") }.text.toString())
             assertEquals("5200", widgets.filterIsInstance<EditText>().single { it.contentDescription.toString().contains("RPM") }.text.toString())
+            assertEquals(35, widgets.filterIsInstance<SeekBar>().single { it.contentDescription.toString().contains("Temperatura") }.progress)
+            assertEquals(70, widgets.filterIsInstance<SeekBar>().single { it.contentDescription.toString().contains("RPM") }.progress)
         } finally { next.pause().stop().destroy() }
     }
     @Test fun invalidLimitsStayInEditorAndDoNotSave() {
@@ -80,4 +86,18 @@ class TelemetryAlarmsTest {
             }
         } finally { c.pause().stop().destroy() }
     }
+    @Test fun muteAndFullVolumeAreIndependentAndDefaultsPreserveOldLoudness() {
+        val c = Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val dialog = open(c.get())
+            val sliders = views(dialog.window!!.decorView).filterIsInstance<SeekBar>()
+            assertTrue(sliders.all { it.progress == 100 })
+            sliders.single { it.contentDescription.toString().contains("Temperatura") }.progress = 0
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            val stored = c.get().getSharedPreferences("techrace_alarms", 0)
+            assertEquals(0, stored.getInt("temperature_volume", -1))
+            assertEquals(100, stored.getInt("rpm_volume", -1))
+        } finally { c.pause().stop().destroy() }
+    }
+
 }

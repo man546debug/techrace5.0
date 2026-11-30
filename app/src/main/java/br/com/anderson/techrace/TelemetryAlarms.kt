@@ -36,6 +36,7 @@ class TelemetryAlarms(private val activity: Activity) {
     private val audio = activity.getSystemService(Activity.AUDIO_SERVICE) as AudioManager
     private val queue = linkedSetOf<Kind>()
     private var player: MediaPlayer? = null
+    private var previewVolume: Pair<Kind, Int>? = null
     private var closed = false
     private var visible = false
     private var reopen = false
@@ -47,6 +48,7 @@ class TelemetryAlarms(private val activity: Activity) {
     private fun key(kind: Kind, field: String) = "${kind.key}_$field"
     fun enabled(kind: Kind) = prefs.getBoolean(key(kind, "enabled"), false)
     fun limit(kind: Kind) = prefs.getInt(key(kind, "limit"), kind.defaultLimit)
+    fun volume(kind: Kind) = prefs.getInt(key(kind, "volume"), 100).coerceIn(0, 100)
     fun soundName(kind: Kind) = prefs.getString(key(kind, "name"), "Alarme padrão do Android")!!
 
     fun update(temperatureC: Int?, rpmValue: Double) {
@@ -87,6 +89,7 @@ class TelemetryAlarms(private val activity: Activity) {
         })
         val checks = mutableMapOf<Kind, CheckBox>()
         val limits = mutableMapOf<Kind, EditText>()
+        val volumes = mutableMapOf<Kind, SeekBar>()
         val dialog = AlertDialog.Builder(activity).setTitle("Alarmes de temperatura e RPM")
             .setView(ScrollView(activity).apply { addView(box) })
             .setPositiveButton("Salvar", null).setNegativeButton("Fechar", null).create()
@@ -105,6 +108,7 @@ class TelemetryAlarms(private val activity: Activity) {
             for (kind in Kind.values()) {
                 edit.putBoolean(key(kind, "enabled"), checks.getValue(kind).isChecked)
                     .putInt(key(kind, "limit"), values.getValue(kind))
+                    .putInt(key(kind, "volume"), volumes.getValue(kind).progress)
             }
             if (!edit.commit()) { toast("Não foi possível salvar os alarmes"); return false }
             reset()
@@ -120,6 +124,25 @@ class TelemetryAlarms(private val activity: Activity) {
                 contentDescription = "Limite de ${kind.label} em ${kind.unit}"
             }
             limits[kind] = input; box.addView(input)
+            val volumeLabel = TextView(activity).apply { text = "Volume de ${kind.label}: ${volume(kind)}%" }
+            box.addView(volumeLabel)
+            val slider = SeekBar(activity).apply {
+                max = 100; progress = volume(kind)
+                contentDescription = "Volume do alarme de ${kind.label}"
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                        volumeLabel.text = "Volume de ${kind.label}: $value%"
+                        if (previewVolume?.first == kind) {
+                            previewVolume = kind to value
+                            val gain = value / 100f
+                            try { player?.setVolume(gain, gain) } catch (_: IllegalStateException) {}
+                        }
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+            }
+            volumes[kind] = slider; box.addView(slider)
             val name = TextView(activity).apply { text = "Som: ${soundName(kind)}" }
             box.addView(name)
             box.addView(Button(activity).apply {
@@ -140,7 +163,7 @@ class TelemetryAlarms(private val activity: Activity) {
             })
             box.addView(Button(activity).apply {
                 text = "Testar som de ${kind.label}"
-                setOnClickListener { stopSound(); queue.add(kind); playNext() }
+                setOnClickListener { stopSound(); previewVolume = kind to slider.progress; queue.add(kind); playNext() }
             })
             box.addView(Button(activity).apply {
                 text = "Usar som padrão em ${kind.label}"
@@ -236,6 +259,9 @@ class TelemetryAlarms(private val activity: Activity) {
         val p = MediaPlayer()
         player = p
         try {
+            val percent = previewVolume?.takeIf { it.first == kind }?.second ?: volume(kind)
+            val gain = percent / 100f
+            p.setVolume(gain, gain)
             p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             val path = prefs.getString(key(kind, "file"), null)
@@ -267,6 +293,6 @@ class TelemetryAlarms(private val activity: Activity) {
         player = null
         audio.abandonAudioFocus(focus)
     }
-    private fun finishSound() { releasePlayer(); playNext() }
-    fun stopSound() { queue.clear(); releasePlayer() }
+    private fun finishSound() { releasePlayer(); previewVolume = null; playNext() }
+    fun stopSound() { queue.clear(); previewVolume = null; releasePlayer() }
 }

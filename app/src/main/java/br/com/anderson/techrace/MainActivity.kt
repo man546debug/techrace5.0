@@ -81,6 +81,8 @@ class MainActivity : Activity() {
     private val connectionType: String get() = preferences.getString("connection_type", "usb") ?: "usb"
     private var firmwareVersion = "Não consultada"
     private var settingsSnapshot: ModuleSettings? = null
+    private var adjustmentReadDialog: AlertDialog? = null
+    private var ecuEditorDialog: AlertDialog? = null
     private var settingsTime = "--"
     private var moduleReport = "Nenhuma consulta realizada."
     private var snapshotTime = "--"
@@ -307,6 +309,8 @@ class MainActivity : Activity() {
     }
 
     private fun disconnectTransport() {
+        adjustmentReadDialog?.dismiss(); adjustmentReadDialog = null
+        ecuEditorDialog?.dismiss(); ecuEditorDialog = null
         telemetryAlarms.reset()
         generation++
         connectingTarget = null
@@ -1132,18 +1136,8 @@ class MainActivity : Activity() {
 
     private fun showAdjustments() {
         if (busy || pendingSerialAction || programmingMode != null) { toast("Conclua a operação atual primeiro"); return }
-        val draft = loadLocalSettingsDraft()
         if (demoMode || !connected || !foreground) {
-            val resume = polling
-            if (resume) {
-                polling = false
-                dashboard.autoReading = false
-                handler.removeCallbacks(pollTask)
-            }
-            val settings = draft?.let(::ModuleSettings) ?: ModuleSettings.editableDefaults(rpmCalibration)
-            settingsSnapshot = settings
-            settingsTime = if (draft != null) "Rascunho salvo neste telefone" else "Valores iniciais editáveis"
-            showModuleAdjustmentEditor(settings, resume)
+            showAdjustmentReadFailure("Conecte a central em modo real para ler os ajustes.", false)
             return
         }
         val token = generation
@@ -1152,7 +1146,11 @@ class MainActivity : Activity() {
         dashboard.autoReading = false
         handler.removeCallbacks(pollTask)
         busy = true
-        toast("Lendo configurações da ECU…")
+        val loading = AlertDialog.Builder(this).setTitle("Ajustes")
+            .setMessage("Lendo configurações da ECU…")
+            .setCancelable(false).create()
+        adjustmentReadDialog = loading
+        loading.show()
         ioExecutor.execute {
             var bytes: ByteArray? = null
             var failure: String? = null
@@ -1164,14 +1162,13 @@ class MainActivity : Activity() {
             val data = bytes
             val err = failure
             handler.post {
+                if (adjustmentReadDialog === loading) {
+                    loading.dismiss(); adjustmentReadDialog = null
+                }
                 if (!valid(token)) return@post
                 busy = false
                 if (err != null || data == null) {
-                    toast("Não foi possível ler a EEPROM: ${err ?: "resposta inválida"}. Você pode salvar no telefone e reabrir Ajustes para tentar novamente.")
-                    val fallback = draft?.let(::ModuleSettings) ?: ModuleSettings.editableDefaults(rpmCalibration)
-                    settingsSnapshot = fallback
-                    settingsTime = if (draft != null) "Rascunho local; ECU ainda não lida" else "Falha de leitura da ECU"
-                    showModuleAdjustmentEditor(fallback, resume, canWriteToEcu = false)
+                    showAdjustmentReadFailure("Não foi possível ler a ECU: ${err ?: "resposta inválida"}. A edição permanece bloqueada.", resume)
                     return@post
                 }
                 val settings = ModuleSettings(data)
@@ -1183,11 +1180,25 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showAdjustmentReadFailure(message: String, resume: Boolean) {
+        if (!foreground || isFinishing || isDestroyed) return
+        AlertDialog.Builder(this).setTitle("ECU não lida")
+            .setMessage(message)
+            .setPositiveButton("Tentar novamente") { _, _ ->
+                if (resume) resumePolling()
+                showAdjustments()
+            }
+            .setNegativeButton("Cancelar") { _, _ -> if (resume) resumePolling() }
+            .setOnCancelListener { if (resume) resumePolling() }
+            .show()
+    }
+
     private fun showModuleAdjustmentEditor(
         settings: ModuleSettings,
         resumeLiveRead: Boolean,
         canWriteToEcu: Boolean = connected && foreground && !demoMode
     ) {
+        val readGeneration = generation
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(28, 12, 28, 12) }
         val fields = mutableMapOf<String, EditText>()
         fun section(label: String) {
@@ -1346,8 +1357,15 @@ class MainActivity : Activity() {
             .setMessage(infoMessage)
             .setView(editorLayout).setNegativeButton("Cancelar") { _, _ -> if (resumeLiveRead) resumePolling() }
             .create()
+        ecuEditorDialog = dialog
+        dialog.setOnDismissListener { if (ecuEditorDialog === dialog) ecuEditorDialog = null }
         dialog.setOnShowListener {
             saveButton.setOnClickListener {
+                if (canWriteToEcu && (!connected || !foreground || demoMode || generation != readGeneration)) {
+                    dialog.dismiss()
+                    toast("Conexão alterada. Reabra Ajustes para ler a ECU novamente.")
+                    return@setOnClickListener
+                }
                 try {
                     val coldTime = number("coldTime")
                     val coldTemp = number("coldTemp")
@@ -1415,6 +1433,11 @@ class MainActivity : Activity() {
                             .setMessage("Mistura inicial solicitada: %.4f%%. Valor a enviar: %.4f%%.\n\nConfirmar a gravação dos ajustes na central?".format(
                                 initialMix, (changed[14].toInt() and 255) * 100.0 / 64.0))
                             .setPositiveButton("Gravar agora") { _, _ ->
+                                if (!connected || !foreground || demoMode || generation != readGeneration) {
+                                    dialog.dismiss()
+                                    toast("Conexão alterada. Reabra Ajustes para ler a ECU novamente.")
+                                    return@setPositiveButton
+                                }
                                 dialog.dismiss()
                                 saveLocalSettingsDraft(changed)
                                 writeModuleSettings(changed, resumeLiveRead, rpmCalibrationToSave)
