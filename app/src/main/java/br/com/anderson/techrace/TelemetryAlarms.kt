@@ -25,8 +25,8 @@ class TelemetryAlarms(private val activity: Activity) {
     }
     enum class Kind(val key: String, val label: String, val unit: String, val defaultLimit: Int,
                     val range: IntRange) {
-        TEMPERATURE("temperature", "Temperatura", "°C", 100, 40..125),
-        RPM("rpm", "RPM", "rpm", 6000, 500..16000)
+        TEMPERATURE("temperature", "Temperatura", "°C", 100, 40..120),
+        RPM("rpm", "RPM", "rpm", 6000, 500..15000)
     }
     private val prefs = activity.getSharedPreferences("techrace_alarms", Activity.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
