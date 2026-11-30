@@ -50,6 +50,7 @@ class MainActivity : Activity() {
     private val actionUsbPermission = "br.com.anderson.techrace.USB_PERMISSION"
     private lateinit var usbManager: UsbManager
     private lateinit var dashboard: DashboardView
+    private lateinit var telemetryAlarms: TelemetryAlarms
     // All port open/read/write/close operations belong to the same serial executor.
     private var transport: SerialTransport? = null
     private var activeBluetoothAddress: String? = null
@@ -185,6 +186,7 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(6, 9, 11)
         window.navigationBarColor = Color.rgb(6, 9, 11)
+        telemetryAlarms = TelemetryAlarms(this)
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val filter = IntentFilter(actionUsbPermission).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -260,6 +262,7 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         foreground = true
+        telemetryAlarms.start()
         if (demoMode) queueDemoStart()
         else {
             consumeUsbLaunch()
@@ -268,6 +271,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        telemetryAlarms.stop()
         if (connected || connectingTarget != null || pendingDeviceId != null) recovery.lost()
         foreground = false
         stopBluetoothDiscovery()
@@ -282,6 +286,7 @@ class MainActivity : Activity() {
         connectionTimeoutExecutor.shutdown() // pending socket timeout still cancels a blocked connect
         ioExecutor.shutdown() // finish the already queued close operation
         exportExecutor.shutdown() // allow any already-started file save to finish
+        telemetryAlarms.close()
         unregisterReceiver(receiver)
         unregisterReceiver(bluetoothDiscoveryReceiver)
         super.onDestroy()
@@ -302,6 +307,7 @@ class MainActivity : Activity() {
     }
 
     private fun disconnectTransport() {
+        telemetryAlarms.reset()
         generation++
         connectingTarget = null
         writeInProgress = false
@@ -1502,7 +1508,8 @@ class MainActivity : Activity() {
             "Fator RPM e intervalo de leitura", "Exportar telemetria CSV", "Limpar histórico de leituras",
             "Reconexão automática: ${if (automaticReconnectEnabled) "ativada" else "desativada"}",
             "Permissão USB e abertura automática",
-            "Registrar abastecimento"
+            "Registrar abastecimento",
+            "Alarmes de temperatura e RPM"
         )
         val padding = (16 * resources.displayMetrics.density).toInt()
         val header = LinearLayout(this).apply {
@@ -1566,6 +1573,7 @@ class MainActivity : Activity() {
                 }
                 15 -> showUsbPermissionHelp()
                 16 -> showFuelingDialog()
+                17 -> telemetryAlarms.showSettings()
             }
         }.create()
         pdfButton.setOnClickListener {
@@ -2064,6 +2072,7 @@ class MainActivity : Activity() {
                         val data = TechRaceDecoder.decode(payload, rpmCalibration)
                         lastData = data
                         dashboard.updateData(data)
+                        telemetryAlarms.update(TechRaceDecoder.temperatureC(data.temperatureRaw), data.rpm)
                         updateFuelIndexReference(data)
                         appendCsv(data, false)
                         lastError = "Nenhum"
@@ -2341,6 +2350,7 @@ class MainActivity : Activity() {
     @Deprecated("Activity callback retained for minSdk 24")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (telemetryAlarms.onActivityResult(requestCode, resultCode, data)) return
         if (requestCode != 230) return
         val content = pendingExport
         pendingExport = null

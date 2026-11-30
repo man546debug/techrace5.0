@@ -1,0 +1,272 @@
+package br.com.anderson.techrace
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.widget.*
+import java.io.File
+import java.util.concurrent.Executors
+
+/** Local alerts only: never changes ECU configuration or uses the serial executor. */
+class TelemetryAlarms(private val activity: Activity) {
+    companion object {
+        const val PICK_TEMPERATURE = 531
+        const val PICK_RPM = 532
+        private const val MAX_AUDIO_BYTES = 20L * 1024 * 1024
+    }
+    enum class Kind(val key: String, val label: String, val unit: String, val defaultLimit: Int,
+                    val range: IntRange) {
+        TEMPERATURE("temperature", "Temperatura", "°C", 100, 40..125),
+        RPM("rpm", "RPM", "rpm", 6000, 500..16000)
+    }
+    private val prefs = activity.getSharedPreferences("techrace_alarms", Activity.MODE_PRIVATE)
+    private val handler = Handler(Looper.getMainLooper())
+    private val fileExecutor = Executors.newSingleThreadExecutor()
+    private val temperature = ThresholdAlarm(3.0)
+    private val rpm = ThresholdAlarm(200.0)
+    private val audio = activity.getSystemService(Activity.AUDIO_SERVICE) as AudioManager
+    private val queue = linkedSetOf<Kind>()
+    private var player: MediaPlayer? = null
+    private var closed = false
+    private var visible = false
+    private var reopen = false
+    private var selecting = false
+    private var importBusy = false
+    private val focus = AudioManager.OnAudioFocusChangeListener { if (it < 0) stopSound() }
+    private val timeout = Runnable { finishSound() }
+    private val stale = Runnable { reset() }
+    private fun key(kind: Kind, field: String) = "${kind.key}_$field"
+    fun enabled(kind: Kind) = prefs.getBoolean(key(kind, "enabled"), false)
+    fun limit(kind: Kind) = prefs.getInt(key(kind, "limit"), kind.defaultLimit)
+    fun soundName(kind: Kind) = prefs.getString(key(kind, "name"), "Alarme padrão do Android")!!
+
+    fun update(temperatureC: Int?, rpmValue: Double) {
+        handler.removeCallbacks(stale)
+        handler.postDelayed(stale, 4000)
+        if (temperature.update(temperatureC?.toDouble(), enabled(Kind.TEMPERATURE), limit(Kind.TEMPERATURE).toDouble()))
+            announce(Kind.TEMPERATURE)
+        if (rpm.update(rpmValue.takeIf { it.isFinite() && it in 0.0..16000.0 }, enabled(Kind.RPM), limit(Kind.RPM).toDouble()))
+            announce(Kind.RPM)
+    }
+    private fun announce(kind: Kind) {
+        toast("Alarme: ${kind.label} acima de ${limit(kind)} ${kind.unit}")
+        queue.add(kind)
+        playNext()
+    }
+    fun reset() {
+        handler.removeCallbacks(stale)
+        temperature.reset(); rpm.reset(); stopSound()
+    }
+    fun start() {
+        visible = true
+        if (reopen) { reopen = false; showSettings() }
+    }
+    fun stop() { visible = false; reset() }
+    fun close() {
+        closed = true
+        reset()
+        fileExecutor.shutdown()
+    }
+    private fun toast(message: String) = Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+
+    fun showSettings() {
+        if (closed || activity.isFinishing || activity.isDestroyed) return
+        if (!visible) { reopen = true; return }
+        val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(28, 12, 28, 12) }
+        box.addView(TextView(activity).apply {
+            text = "Avisos com o app aberto e recebendo leituras reais. Cada alarme toca uma vez ao ultrapassar o limite, por até 10 segundos. Rearma ao cair 3 °C ou 200 rpm abaixo do limite.\n\nA temperatura é a indicada pelo sensor TechRace. Confira o volume de alarme da multimídia/celular."
+        })
+        val checks = mutableMapOf<Kind, CheckBox>()
+        val limits = mutableMapOf<Kind, EditText>()
+        val dialog = AlertDialog.Builder(activity).setTitle("Alarmes de temperatura e RPM")
+            .setView(ScrollView(activity).apply { addView(box) })
+            .setPositiveButton("Salvar", null).setNegativeButton("Fechar", null).create()
+        fun save(): Boolean {
+            val values = mutableMapOf<Kind, Int>()
+            for (kind in Kind.values()) {
+                val input = limits.getValue(kind)
+                val value = input.text.toString().trim().toIntOrNull()
+                if (value == null || value !in kind.range) {
+                    input.error = "Use ${kind.range.first} a ${kind.range.last} ${kind.unit}"
+                    input.requestFocus(); return false
+                }
+                values[kind] = value
+            }
+            val edit = prefs.edit()
+            for (kind in Kind.values()) {
+                edit.putBoolean(key(kind, "enabled"), checks.getValue(kind).isChecked)
+                    .putInt(key(kind, "limit"), values.getValue(kind))
+            }
+            if (!edit.commit()) { toast("Não foi possível salvar os alarmes"); return false }
+            reset()
+            return true
+        }
+        for (kind in Kind.values()) {
+            val check = CheckBox(activity).apply { text = "Ativar alarme de ${kind.label}"; isChecked = enabled(kind) }
+            checks[kind] = check; box.addView(check)
+            box.addView(TextView(activity).apply { text = "Avisar acima de (${kind.unit})" })
+            val input = EditText(activity).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                setSingleLine(true); setText(limit(kind).toString())
+                contentDescription = "Limite de ${kind.label} em ${kind.unit}"
+            }
+            limits[kind] = input; box.addView(input)
+            val name = TextView(activity).apply { text = "Som: ${soundName(kind)}" }
+            box.addView(name)
+            box.addView(Button(activity).apply {
+                text = "Escolher som de ${kind.label}"
+                setOnClickListener {
+                    if (importBusy || selecting) { toast("Aguarde a seleção do áudio"); return@setOnClickListener }
+                    if (save()) {
+                        try {
+                            @Suppress("DEPRECATION")
+                            activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                addCategory(Intent.CATEGORY_OPENABLE); type = "audio/*"
+                            }, if (kind == Kind.TEMPERATURE) PICK_TEMPERATURE else PICK_RPM)
+                            selecting = true
+                            dialog.dismiss()
+                        } catch (_: Exception) { toast("Seletor de áudio indisponível neste aparelho") }
+                    }
+                }
+            })
+            box.addView(Button(activity).apply {
+                text = "Testar som de ${kind.label}"
+                setOnClickListener { stopSound(); queue.add(kind); playNext() }
+            })
+            box.addView(Button(activity).apply {
+                text = "Usar som padrão em ${kind.label}"
+                setOnClickListener {
+                    stopSound()
+                    prefs.edit().remove(key(kind, "file")).remove(key(kind, "name")).apply()
+                    name.text = "Som: ${soundName(kind)}"
+                }
+            })
+        }
+        box.addView(Button(activity).apply { text = "Parar som"; setOnClickListener { stopSound() } })
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                if (save()) { toast("Alarmes salvos neste aparelho"); dialog.dismiss() }
+            }
+        }
+        dialog.setOnDismissListener { stopSound() }
+        dialog.show()
+    }
+
+    fun onActivityResult(request: Int, result: Int, data: Intent?): Boolean {
+        val kind = when (request) {
+            PICK_TEMPERATURE -> Kind.TEMPERATURE
+            PICK_RPM -> Kind.RPM
+            else -> return false
+        }
+        selecting = false
+        val uri = data?.data
+        if (result != Activity.RESULT_OK || uri == null) { showSettings(); return true }
+        if (importBusy || closed) return true
+        importBusy = true
+        toast("Importando som…")
+        fileExecutor.execute {
+            var imported: File? = null
+            var name = "Áudio selecionado"
+            var error: String? = null
+            try {
+                activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                    if (it.moveToFirst()) name = it.getString(0) ?: name
+                }
+                val dir = File(activity.filesDir, "alarm_audio").apply { mkdirs() }
+                val file = File.createTempFile(kind.key, ".audio", dir)
+                imported = file
+                activity.contentResolver.openInputStream(uri)?.use { source ->
+                    file.outputStream().use { dest ->
+                        val buffer = ByteArray(8192); var total = 0L
+                        while (true) {
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            check(total <= MAX_AUDIO_BYTES) { "Escolha um áudio de até 20 MB" }
+                            dest.write(buffer, 0, count)
+                        }
+                        check(total > 0) { "O arquivo de áudio está vazio" }
+                    }
+                } ?: throw IllegalStateException("Não foi possível abrir o áudio")
+                // Decode metadata on the worker, not on the telemetry/UI thread.
+                val probe = android.media.MediaMetadataRetriever()
+                try {
+                    probe.setDataSource(file.absolutePath)
+                    check(probe.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes") {
+                        "O arquivo não contém áudio compatível"
+                    }
+                } finally { probe.release() }
+            } catch (e: Exception) { error = e.message ?: "Áudio incompatível" }
+            val file = imported
+            val failure = error
+            handler.post {
+                importBusy = false
+                if (closed) { file?.delete(); return@post }
+                if (failure != null || file == null) {
+                    file?.delete(); toast("Falha ao importar som: ${failure ?: "arquivo indisponível"}")
+                } else {
+                    val old = prefs.getString(key(kind, "file"), null)
+                    val saved = prefs.edit().putString(key(kind, "file"), file.absolutePath)
+                        .putString(key(kind, "name"), name).commit()
+                    if (saved) { old?.let { File(it).delete() }; toast("Som salvo neste aparelho") }
+                    else { file.delete(); toast("Não foi possível salvar o som") }
+                }
+                if (!activity.isFinishing && !activity.isDestroyed) showSettings()
+            }
+        }
+        return true
+    }
+
+    @Suppress("DEPRECATION")
+    private fun playNext() {
+        if (player != null || queue.isEmpty() || closed) return
+        val kind = queue.first(); queue.remove(kind)
+        if (audio.requestAudioFocus(focus, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            toast("Sem acesso ao áudio. Verifique o som do aparelho"); queue.clear(); return
+        }
+        val p = MediaPlayer()
+        player = p
+        try {
+            p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            val path = prefs.getString(key(kind, "file"), null)
+            val uri = path?.let { Uri.fromFile(File(it)) } ?: (RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+            p.setDataSource(activity, uri)
+            p.setOnPreparedListener {
+                if (player === it) {
+                    it.start()
+                    handler.removeCallbacks(timeout); handler.postDelayed(timeout, 10000)
+                }
+            }
+            p.setOnCompletionListener { if (player === it) finishSound() }
+            p.setOnErrorListener { mp, _, _ ->
+                if (player === mp) { toast("Não foi possível tocar o alarme. Selecione outro áudio"); finishSound() }
+                true
+            }
+            handler.postDelayed(timeout, 15000) // bounds a player that never finishes preparing
+            p.prepareAsync()
+        } catch (_: Exception) {
+            toast("Não foi possível tocar o alarme. Selecione outro áudio")
+            finishSound()
+        }
+    }
+    @Suppress("DEPRECATION")
+    private fun releasePlayer() {
+        handler.removeCallbacks(timeout)
+        player?.let { try { it.release() } catch (_: Exception) {} }
+        player = null
+        audio.abandonAudioFocus(focus)
+    }
+    private fun finishSound() { releasePlayer(); playNext() }
+    fun stopSound() { queue.clear(); releasePlayer() }
+}
