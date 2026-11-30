@@ -26,6 +26,7 @@ class TelemetryAlarmsTest {
         val adapter = config.listView.adapter
         val index = (0 until adapter.count).single { adapter.getItem(it).toString() == "Alarmes de temperatura e RPM" }
         config.listView.performItemClick(null, index, index.toLong())
+        shadowOf(Looper.getMainLooper()).idle() // deliver Dialog.onShow before pressing Save
         return ShadowAlertDialog.getLatestAlertDialog()
     }
     @Test fun bothLimitsAndIndependentActivationSurviveActivityRestart() {
