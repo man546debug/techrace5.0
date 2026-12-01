@@ -51,6 +51,7 @@ class MainActivity : Activity() {
     private lateinit var usbManager: UsbManager
     private lateinit var dashboard: DashboardView
     private lateinit var telemetryAlarms: TelemetryAlarms
+    private lateinit var turboVirtual: TurboVirtual
     // All port open/read/write/close operations belong to the same serial executor.
     private var transport: SerialTransport? = null
     private var activeBluetoothAddress: String? = null
@@ -188,7 +189,9 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(6, 9, 11)
         window.navigationBarColor = Color.rgb(6, 9, 11)
+        turboVirtual = TurboVirtual(this) { visible, boost -> dashboard.setTurboIndicator(visible, boost) }
         telemetryAlarms = TelemetryAlarms(this)
+        telemetryAlarms.onPlaybackActive = { turboVirtual.alarm(it) }
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val filter = IntentFilter(actionUsbPermission).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -255,6 +258,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (telemetryAlarms.onRequestPermissionsResult(requestCode, grantResults)) return
+        if (turboVirtual.picker.permissions(requestCode, grantResults)) return
         if (requestCode == 410) {
             if (grantResults.isNotEmpty() && grantResults.all { it == android.content.pm.PackageManager.PERMISSION_GRANTED })
                 showBluetoothDevices()
@@ -266,6 +270,7 @@ class MainActivity : Activity() {
         super.onStart()
         foreground = true
         telemetryAlarms.start()
+        turboVirtual.start()
         if (demoMode) queueDemoStart()
         else {
             consumeUsbLaunch()
@@ -274,6 +279,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        turboVirtual.stop()
         telemetryAlarms.stop()
         if (connected || connectingTarget != null || pendingDeviceId != null) recovery.lost()
         foreground = false
@@ -290,6 +296,7 @@ class MainActivity : Activity() {
         ioExecutor.shutdown() // finish the already queued close operation
         exportExecutor.shutdown() // allow any already-started file save to finish
         telemetryAlarms.close()
+        turboVirtual.close()
         unregisterReceiver(receiver)
         unregisterReceiver(bluetoothDiscoveryReceiver)
         super.onDestroy()
@@ -313,6 +320,7 @@ class MainActivity : Activity() {
         adjustmentReadDialog?.dismiss(); adjustmentReadDialog = null
         ecuEditorDialog?.dismiss(); ecuEditorDialog = null
         telemetryAlarms.reset()
+        turboVirtual.failed()
         generation++
         connectingTarget = null
         writeInProgress = false
@@ -1143,6 +1151,7 @@ class MainActivity : Activity() {
         }
         val token = generation
         val resume = polling
+        turboVirtual.failed()
         polling = false
         dashboard.autoReading = false
         handler.removeCallbacks(pollTask)
@@ -1156,9 +1165,7 @@ class MainActivity : Activity() {
             var bytes: ByteArray? = null
             var failure: String? = null
             try {
-                val response = rawExchange(TechRaceProtocol.READ_SETTINGS, token, attempts = 2)
-                bytes = TechRaceProtocol.extractResponse(response, 1, 25)
-                    ?: error("EEPROM inválida")
+                bytes = EcuSettingsTransaction.read({ request -> rawExchange(request, token, attempts = 2) })
             } catch (e: Exception) { failure = e.message ?: "Falha de leitura" }
             val data = bytes
             val err = failure
@@ -1202,6 +1209,7 @@ class MainActivity : Activity() {
         val readGeneration = generation
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(28, 12, 28, 12) }
         val fields = mutableMapOf<String, EditText>()
+        val initialFields = mutableMapOf<String, String>()
         fun section(label: String) {
             box.addView(TextView(this).apply {
                 text = label
@@ -1233,6 +1241,7 @@ class MainActivity : Activity() {
             ))
             box.addView(row)
             fields[key] = edit
+            initialFields[key] = initial
             return edit
         }
         fun check(label: String, mask: Int): CheckBox = CheckBox(this).apply {
@@ -1243,6 +1252,7 @@ class MainActivity : Activity() {
         fun number(key: String): Double = fields.getValue(key).text.toString().trim()
             .replace(',', '.').toDoubleOrNull() ?: error("Preencha todos os campos com números válidos")
 
+        fun edited(key: String): Boolean = number(key) != initialFields.getValue(key).replace(',', '.').toDouble()
         val raw = settings.raw
         fun u(i: Int) = raw[i].toInt() and 255
         fun pct(i: Int) = String.format(java.util.Locale.US, "%.4f", u(i) * 100.0 / 64.0)
@@ -1344,9 +1354,19 @@ class MainActivity : Activity() {
         val saveButton = Button(this).apply {
             text = if (canWriteNow) "Gravar alterações na central" else "Salvar ajustes no celular"
         }
+        val rereadButton = Button(this).apply {
+            text = "Reler EEPROM da central"
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setTitle("Reler EEPROM?")
+                    .setMessage("A tela será atualizada com os valores da central. Alterações ainda não gravadas serão descartadas.")
+                    .setPositiveButton("Reler") { _, _ -> ecuEditorDialog?.dismiss(); if (resumeLiveRead) resumePolling(); showAdjustments() }
+                    .setNegativeButton("Cancelar", null).show()
+            }
+        }
         val editorLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(20, 0, 20, 0)
+            addView(rereadButton)
             addView(saveButton, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ))
@@ -1380,15 +1400,18 @@ class MainActivity : Activity() {
                     val rpm = number("rpm")
                     val lambdaSeconds = number("lambdaTime")
                     val lambdaMv = number("lambdaValue")
-                    require(rpm in 600.0..1500.0) { "RPM alvo deve estar entre 600 e 1500" }
-                    require(coldTime in 0.0..4000.0) { "Tempo de injeção deve ficar entre 0 e 4000 ms" }
-                    require(coldTemp in 15.0..35.0) { "Temp. máx. da partida a frio deve ficar entre 15 e 35 °C" }
-                    require(maxCorrection in 10.0..60.0) { "Limite máximo deve estar entre 10% e 60%" }
-                    require(initialMix.isFinite() && initialMix in 0.0..maxCorrection) { "Mistura inicial deve ficar entre 0% e a correção máxima" }
-                    require(correctionTemp in 0.0..100.0) { "Temperatura máxima da correção deve ficar entre 0 e 100 °C" }
+                    require(!edited("rpm") || (rpm in 600.0..1500.0)) { "RPM alvo deve estar entre 600 e 1500" }
+                    require(!edited("coldTime") || (coldTime in 0.0..4000.0)) { "Tempo de injeção deve ficar entre 0 e 4000 ms" }
+                    require(!edited("coldTemp") || (coldTemp in 15.0..35.0)) { "Temp. máx. da partida a frio deve ficar entre 15 e 35 °C" }
+                    require(!edited("maxCorrection") || (maxCorrection in 10.0..60.0)) { "Limite máximo deve estar entre 10% e 60%" }
+                    require((!edited("initialMix") && !edited("maxCorrection")) || (initialMix.isFinite() && initialMix in 0.0..maxCorrection)) { "Mistura inicial deve ficar entre 0% e a correção máxima" }
+                    require(!edited("correctionTemperature") || (correctionTemp in 0.0..100.0)) { "Temperatura máxima da correção deve ficar entre 0 e 100 °C" }
 
                     val changed = settings.raw.copyOf()
-                    fun putPct(index: Int, value: Double) { changed[index] = TechRaceProtocol.encodePercent(value).toByte() }
+                    fun putPct(index: Int, value: Double) {
+                        val key = mapOf(14 to "initialMix", 21 to "heatInjection", 3 to "maxCorrection", 20 to "rapidExtra").getValue(index)
+                        if (edited(key)) changed[index] = TechRaceProtocol.encodePercent(value).toByte()
+                    }
                     fun setFlag(mask: Int, enabled: Boolean) {
                         val current = changed[0].toInt() and 255
                         changed[0] = (if (enabled) current or mask else current and mask.inv()).toByte()
@@ -1399,26 +1422,27 @@ class MainActivity : Activity() {
                     putPct(14, initialMix)
                     changed[17] = ModuleSettings.encodeTemperature(coldTemp).toByte()
                     if (heatingEnabled.isChecked) {
-                        require(heatInjectionPercent in 0.0..10.0) { "Injeção extra deve ficar entre 0% e 10%" }
-                        require(heatTemp in 35.0..60.0) { "Temp. máx. do aquecimento deve ficar entre 35 e 60 °C" }
+                        require(!edited("heatInjection") || (heatInjectionPercent in 0.0..10.0)) { "Injeção extra deve ficar entre 0% e 10%" }
+                        require(!edited("heatTemperature") || (heatTemp in 35.0..60.0)) { "Temp. máx. do aquecimento deve ficar entre 35 e 60 °C" }
                         putPct(21, heatInjectionPercent)
                         changed[16] = ModuleSettings.encodeTemperature(heatTemp).toByte()
                     }
                     putPct(3, maxCorrection)
                     changed[15] = ModuleSettings.encodeTemperature(correctionTemp).toByte()
                     val rpmCalibrationToSave = rpmFactors[rpmFactor.selectedItemPosition].toDouble()
-                    val rpmTicks = ModuleSettings.rpmTicks(rpm.toInt(), rpmCalibrationToSave)
+                    val rpmTicks = if (edited("rpm") || rpmCalibrationToSave != rpmCalibration)
+                        ModuleSettings.rpmTicks(rpm.toInt(), rpmCalibrationToSave) else u(4) + 256 * u(5)
                     changed[4] = rpmTicks.toByte(); changed[5] = (rpmTicks shr 8).toByte()
                     if (rapidEnabled.isChecked) {
-                        require(variationUs in 200.0..15000.0) { "Variação mínima deve ficar entre 200 e 15000 µs" }
-                        require(extraAt20Ms in 0.0..30.0) { "Tempo extra a 20 ms deve ficar entre 0% e 30%" }
+                        require(!edited("rapidVariation") || (variationUs in 200.0..15000.0)) { "Variação mínima deve ficar entre 200 e 15000 µs" }
+                        require(!edited("rapidExtra") || (extraAt20Ms in 0.0..30.0)) { "Tempo extra a 20 ms deve ficar entre 0% e 30%" }
                         val variationTicks = ModuleSettings.rapidVariationTicks(variationUs.toInt())
                         changed[18] = variationTicks.toByte(); changed[19] = (variationTicks shr 8).toByte()
                         putPct(20, extraAt20Ms)
                     }
                     if (lambdaEnabled.isChecked) {
-                        require(lambdaSeconds in 10.0..50.0) { "Tempo de ajuste deve ficar entre 10 e 50 s" }
-                        require(lambdaMv in 0.0..1000.0) { "Valor Lambda deve ficar entre 0 e 1000 mV" }
+                        require(!edited("lambdaTime") || (lambdaSeconds in 10.0..50.0)) { "Tempo de ajuste deve ficar entre 10 e 50 s" }
+                        require(!edited("lambdaValue") || (lambdaMv in 0.0..1000.0)) { "Valor Lambda deve ficar entre 0 e 1000 mV" }
                         changed[24] = ModuleSettings.lambdaAdjustmentRaw(lambdaSeconds.toInt()).toByte()
                         changed[22] = ModuleSettings.lambdaThresholdRaw(lambdaMv.toInt()).toByte()
                     }
@@ -1428,6 +1452,19 @@ class MainActivity : Activity() {
                     setFlag(0x20, widebandEnabled.isChecked)
                     setFlag(0x40, rapidEnabled.isChecked)
                     setFlag(0x80, heatingEnabled.isChecked)
+                    // Preserve exact EEPROM bytes when the displayed field was not edited.
+                    // Display quantization (e.g. integer °C or Lambda seconds) is not an edit.
+                    val fieldOffsets = mapOf(
+                        "coldTime" to listOf(12, 13), "coldTemp" to listOf(17), "initialMix" to listOf(14),
+                        "heatInjection" to listOf(21), "heatTemperature" to listOf(16),
+                        "maxCorrection" to listOf(3), "correctionTemperature" to listOf(15),
+                        "rapidVariation" to listOf(18, 19), "rapidExtra" to listOf(20),
+                        "rpm" to listOf(4, 5), "lambdaTime" to listOf(24), "lambdaValue" to listOf(22))
+                    for ((key, offsets) in fieldOffsets) {
+                        val unchanged = number(key) == initialFields.getValue(key).replace(',', '.').toDouble()
+                        if (unchanged && !(key == "rpm" && rpmCalibrationToSave != rpmCalibration))
+                            offsets.forEach { changed[it] = settings.raw[it] }
+                    }
                     if (connected && foreground && !demoMode) {
                         AlertDialog.Builder(this)
                             .setTitle("Gravar alterações na central?")
@@ -1440,8 +1477,7 @@ class MainActivity : Activity() {
                                     return@setPositiveButton
                                 }
                                 dialog.dismiss()
-                                saveLocalSettingsDraft(changed)
-                                writeModuleSettings(changed, resumeLiveRead, rpmCalibrationToSave)
+                                writeModuleSettings(settings.raw, changed, resumeLiveRead, rpmCalibrationToSave)
                             }
                             .setNegativeButton("Cancelar", null)
                             .show()
@@ -1482,30 +1518,33 @@ class MainActivity : Activity() {
         check(saved) { "Não foi possível salvar os ajustes neste telefone" }
     }
 
-    private fun writeModuleSettings(settings: ByteArray, resume: Boolean, rpmFactorToSave: Double) {
+    private fun writeModuleSettings(original: ByteArray, settings: ByteArray, resume: Boolean, rpmFactorToSave: Double) {
         writeInProgress = true
         val token = generation
         busy = true
         polling = false
         dashboard.autoReading = false
+        val progress = AlertDialog.Builder(this).setTitle("Gravando ajustes")
+            .setMessage("Relendo a EEPROM, gravando somente alterações e conferindo os valores…")
+            .setCancelable(false).show()
+        adjustmentReadDialog = progress
         ioExecutor.execute {
             var failure: String? = null
             var verified: ByteArray? = null
             try {
-                val tx = TechRaceProtocol.writeEeprom(0x01, settings)
-                val ack = rawExchange(tx, token, attempts = 3)
-                check(TechRaceProtocol.isValidAck(ack)) { "Sem confirmação da central" }
-                val rx = rawExchange(TechRaceProtocol.READ_SETTINGS, token, attempts = 2)
-                verified = TechRaceProtocol.extractResponse(rx, 1, 25)
-                check(verified?.contentEquals(settings) == true) { "A releitura difere dos valores gravados" }
+                verified = EcuSettingsTransaction.write(original, settings,
+                    { request -> rawExchange(request, token, attempts = if ((request[1].toInt() and 255) == 4) 1 else 2) })
             } catch (e: Exception) { failure = e.message ?: "Falha de gravação" }
             val err = failure; val result = verified
             handler.post {
+                progress.dismiss()
+                if (adjustmentReadDialog === progress) adjustmentReadDialog = null
                 if (!valid(token)) return@post
                 busy = false
                 writeInProgress = false
                 if (err != null || result == null) {
-                    toast("Falha ao gravar ajustes: ${err ?: "verificação inválida"}")
+                    settingsSnapshot = null
+                    showText("Gravação não confirmada", "${err ?: "Verificação inválida"}\n\nAlguns bytes podem já ter sido gravados. Use Ajustes para reler a central antes de tentar novamente.")
                 } else {
                     rpmCalibration = rpmFactorToSave
                     preferences.edit().putInt("rpm_factor", rpmCalibration.toInt()).apply()
@@ -1513,7 +1552,8 @@ class MainActivity : Activity() {
                     settingsSnapshot = ModuleSettings(result)
                     settingsTime = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
                     moduleReport = settingsSnapshot!!.describe(rpmCalibration)
-                    toast("Ajustes gravados e conferidos. Mistura inicial: %.4f%%".format((result[14].toInt() and 255) * 100.0 / 64.0))
+                    dashboard.updateProgrammingFlags(settingsSnapshot!!.mapFlag, settingsSnapshot!!.rpmFlag)
+                    showText("Ajustes gravados e conferidos", "Valores confirmados por duas leituras da EEPROM.\n\n${settingsSnapshot!!.describe(rpmCalibration)}")
                 }
                 if (resume) resumePolling()
             }
@@ -1533,7 +1573,8 @@ class MainActivity : Activity() {
             "Reconexão automática: ${if (automaticReconnectEnabled) "ativada" else "desativada"}",
             "Permissão USB e abertura automática",
             "Registrar abastecimento",
-            "Alarmes de temperatura e RPM"
+            "Alarmes de temperatura e RPM",
+            "Turbo Virtual"
         )
         val padding = (16 * resources.displayMetrics.density).toInt()
         val header = LinearLayout(this).apply {
@@ -1598,6 +1639,7 @@ class MainActivity : Activity() {
                 15 -> showUsbPermissionHelp()
                 16 -> showFuelingDialog()
                 17 -> telemetryAlarms.showSettings()
+                18 -> turboVirtual.showSettings()
             }
         }.create()
         pdfButton.setOnClickListener {
@@ -2097,6 +2139,7 @@ class MainActivity : Activity() {
                         lastData = data
                         dashboard.updateData(data)
                         telemetryAlarms.update(TechRaceDecoder.temperatureC(data.temperatureRaw), data.rpm)
+                        turboVirtual.update(data)
                         updateFuelIndexReference(data)
                         appendCsv(data, false)
                         lastError = "Nenhum"
@@ -2105,6 +2148,7 @@ class MainActivity : Activity() {
                     } else {
                         lastError = failure ?: "Resposta inválida"
                         telemetryAlarms.readingFailed()
+                        turboVirtual.failed()
                         dashboard.markCommunicationFailure()
                         liveFailureStreak++
                         if (liveFailureStreak >= MAX_LIVE_FAILURES_BEFORE_PAUSE) {
@@ -2376,6 +2420,7 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (telemetryAlarms.onActivityResult(requestCode, resultCode, data)) return
+        if (turboVirtual.picker.result(requestCode, resultCode, data)) return
         if (requestCode != 230) return
         val content = pendingExport
         pendingExport = null

@@ -79,8 +79,8 @@ class AdjustmentEntryTest {
             assertEquals("Ajustes", shadowOf(ShadowAlertDialog.getLatestAlertDialog()).title.toString())
             assertFalse(views(ShadowAlertDialog.getLatestAlertDialog().window!!.decorView).any { it is android.widget.EditText })
             drain(a)
-            assertEquals(1, requests.size)
-            assertArrayEquals(TechRaceProtocol.READ_SETTINGS, requests.single())
+            assertEquals(2, requests.size)
+            requests.forEach { assertArrayEquals(TechRaceProtocol.READ_SETTINGS, it) }
             assertArrayEquals(ecu, (get(a, "settingsSnapshot") as ModuleSettings).raw)
             val editor = ShadowAlertDialog.getLatestAlertDialog()
             assertEquals("Ajustar ECU", shadowOf(editor).title.toString())
@@ -136,6 +136,51 @@ class AdjustmentEntryTest {
             assertEquals("Ajustar ECU", shadowOf(dialog).title.toString())
             MainActivity::class.java.getDeclaredMethod("disconnect").apply { isAccessible = true }.invoke(a)
             assertFalse(dialog.isShowing)
+        } finally { c.pause().stop().destroy() }
+    }
+
+    @Test fun savingOnlyInitialMixturePreservesQuantizedTemperaturesLambdaAndCalibration() {
+        val c = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val a = c.get()
+        val ecu = ModuleSettings.editableDefaults(1.0).raw.also {
+            it[0] = (it[0].toInt() or 0x10 or 3).toByte()
+            it[24] = 49 // 10.29 seconds displayed as 10: must stay raw 49
+            it[6] = 77; it[7] = 66; it[23] = 55
+        }
+        val expected = ecu.copyOf().also { it[14] = 2 }
+        var pending: ByteArray? = null
+        val writes = mutableListOf<ByteArray>()
+        try {
+            set(a, "connected", true)
+            set(a, "transport", object : SerialTransport {
+                override fun read(buffer: ByteArray, timeoutMs: Int): Int {
+                    val reply = pending ?: return 0
+                    reply.copyInto(buffer); pending = null; return reply.size
+                }
+                override fun write(bytes: ByteArray, timeoutMs: Int) {
+                    val command = bytes[1].toInt() and 255
+                    val body = if (command == 4) {
+                        writes.add(bytes.copyOf())
+                        bytes.copyOfRange(5, bytes.lastIndex).copyInto(ecu, (bytes[3].toInt() and 255) - 1)
+                        byteArrayOf(0xF3.toByte(), 4)
+                    } else byteArrayOf(0xF3.toByte(), 1) + ecu
+                    pending = body + TechRaceProtocol.crc8(body)
+                }
+                override fun close() {}
+            })
+            enter(a); drain(a)
+            val editor = ShadowAlertDialog.getLatestAlertDialog()
+            val label = views(editor.window!!.decorView).filterIsInstance<android.widget.TextView>()
+                .single { it.text.toString() == "Mistura inicial (%)" }
+            views(label.parent as View).filterIsInstance<android.widget.EditText>().single().setText("3.125")
+            views(editor.window!!.decorView).filterIsInstance<Button>()
+                .single { it.text.toString() == "Gravar alterações na central" }.performClick()
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            drain(a)
+            assertArrayEquals(expected, ecu)
+            assertEquals(1, writes.size)
+            assertEquals(15, writes.single()[3].toInt())
+            assertEquals("Ajustes gravados e conferidos", shadowOf(ShadowAlertDialog.getLatestAlertDialog()).title.toString())
         } finally { c.pause().stop().destroy() }
     }
 

@@ -181,6 +181,14 @@ class DashboardView(context: Context) : View(context) {
         q.addLast(value)
     }
 
+    private var turboIndicatorVisible = false
+    private var virtualTurboPercent = 0.0
+    fun setTurboIndicator(visible: Boolean, percent: Double) {
+        if (turboIndicatorVisible == visible && kotlin.math.abs(virtualTurboPercent - percent) < .1) return
+        turboIndicatorVisible = visible
+        virtualTurboPercent = percent.coerceIn(0.0, 100.0)
+        invalidate()
+    }
     private var drawScale = 1f
     private var layout: DashboardLayout? = null
 
@@ -338,7 +346,16 @@ class DashboardView(context: Context) : View(context) {
         panel(c, b)
         val titleHeight = min(42f, b.height * .13f)
         fittedText(c, if (demoMode) "MONITOR SIMULADO" else "MONITOR / AMOSTRAS",
-            RectF(b.left + 22, b.top + 4, b.right - 22, b.top + titleHeight), 27f, white)
+            RectF(b.left + 22, b.top + 4, if (turboIndicatorVisible) b.left + b.width * .50f else b.right - 22, b.top + titleHeight), 27f, white)
+        if (turboIndicatorVisible) {
+            val left = b.left + b.width * .53f
+            fittedText(c, "TURBO VIRTUAL • SIMULAÇÃO ${virtualTurboPercent.toInt()}%",
+                RectF(left, b.top + 2, b.right - 22, b.top + titleHeight - 5), 23f, orange, Paint.Align.CENTER)
+            paint.style = Paint.Style.FILL; paint.color = border
+            c.drawRect(left, b.top + titleHeight - 4, b.right - 22, b.top + titleHeight, paint)
+            paint.color = orange
+            c.drawRect(left, b.top + titleHeight - 4, left + ((b.right - 22 - left) * virtualTurboPercent / 100).toFloat(), b.top + titleHeight, paint)
+        }
         val colors = listOf(red, blue, purple, green)
         val names = listOf("RPM", "MAP", "LAMBDA", "INJEÇÃO")
         val legendTop = b.top + titleHeight

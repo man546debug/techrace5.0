@@ -36,6 +36,7 @@ class TelemetryAlarms(private val activity: Activity) {
         TEMPERATURE("temperature", "Temperatura", "°C", 100, 40..120),
         RPM("rpm", "RPM", "rpm", 6000, 500..15000)
     }
+    var onPlaybackActive: ((Boolean) -> Unit)? = null
     private val prefs = activity.getSharedPreferences("techrace_alarms", Activity.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
     private val fileExecutor = Executors.newSingleThreadExecutor()
@@ -59,7 +60,8 @@ class TelemetryAlarms(private val activity: Activity) {
     fun enabled(kind: Kind) = prefs.getBoolean(key(kind, "enabled"), false)
     fun limit(kind: Kind) = prefs.getInt(key(kind, "limit"), kind.defaultLimit)
     fun volume(kind: Kind) = prefs.getInt(key(kind, "volume"), 100).coerceIn(0, 100)
-    fun soundName(kind: Kind) = prefs.getString(key(kind, "name"), "Alarme padrão do Android")!!
+    fun soundName(kind: Kind) = prefs.getString(key(kind, "name"), "TechRace • ${kind.label} (incorporado)")!!
+    internal fun defaultSound(kind: Kind): Uri = Uri.parse("android.resource://${activity.packageName}/${if (kind == Kind.TEMPERATURE) R.raw.alarm_temperature else R.raw.alarm_rpm}")
 
     fun update(temperatureC: Int?, rpmValue: Double) {
         handler.removeCallbacks(stale)
@@ -380,8 +382,9 @@ class TelemetryAlarms(private val activity: Activity) {
     private fun playNext() {
         if (player != null || queue.isEmpty() || closed) return
         val kind = queue.first(); queue.remove(kind)
+        onPlaybackActive?.invoke(true)
         if (audio.requestAudioFocus(focus, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            toast("Sem acesso ao áudio. Verifique o som do aparelho"); queue.clear(); return
+            toast("Sem acesso ao áudio. Verifique o som do aparelho"); queue.clear(); onPlaybackActive?.invoke(false); return
         }
         val p = MediaPlayer()
         player = p
@@ -392,8 +395,7 @@ class TelemetryAlarms(private val activity: Activity) {
             p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             val path = prefs.getString(key(kind, "file"), null)
-            val uri = path?.let { Uri.fromFile(File(it)) } ?: (RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION))
+            val uri = path?.let { Uri.fromFile(File(it)) } ?: defaultSound(kind)
             p.setDataSource(activity, uri)
             p.setOnPreparedListener {
                 if (player === it) {
@@ -420,6 +422,6 @@ class TelemetryAlarms(private val activity: Activity) {
         player = null
         audio.abandonAudioFocus(focus)
     }
-    private fun finishSound() { releasePlayer(); previewVolume = null; playNext() }
-    fun stopSound() { queue.clear(); previewVolume = null; releasePlayer() }
+    private fun finishSound() { releasePlayer(); previewVolume = null; playNext(); if (player == null && queue.isEmpty()) onPlaybackActive?.invoke(false) }
+    fun stopSound() { queue.clear(); previewVolume = null; releasePlayer(); onPlaybackActive?.invoke(false) }
 }
