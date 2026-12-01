@@ -3,6 +3,11 @@ package br.com.anderson.techrace
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.content.ContentUris
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.MediaStore
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -21,6 +26,8 @@ class TelemetryAlarms(private val activity: Activity) {
     companion object {
         const val PICK_TEMPERATURE = 531
         const val PICK_RPM = 532
+        const val AUDIO_PERMISSION_TEMPERATURE = 541
+        const val AUDIO_PERMISSION_RPM = 542
         private const val MAX_AUDIO_BYTES = 20L * 1024 * 1024
     }
     enum class Kind(val key: String, val label: String, val unit: String, val defaultLimit: Int,
@@ -42,6 +49,8 @@ class TelemetryAlarms(private val activity: Activity) {
     private var reopen = false
     private var selecting = false
     private var importBusy = false
+    private var browsing = false
+    private var pendingBrowse: Pair<Kind, Boolean>? = null
     private val focus = AudioManager.OnAudioFocusChangeListener { if (it < 0) stopSound() }
     private val timeout = Runnable { finishSound() }
     private val stale = Runnable { reset() }
@@ -70,7 +79,11 @@ class TelemetryAlarms(private val activity: Activity) {
     }
     fun start() {
         visible = true
-        if (reopen) { reopen = false; showSettings() }
+        val pending = pendingBrowse
+        if (pending != null) {
+            pendingBrowse = null
+            browseAudio(pending.first, pending.second)
+        } else if (reopen) { reopen = false; showSettings() }
     }
     fun stop() { visible = false; reset() }
     fun close() {
@@ -150,16 +163,25 @@ class TelemetryAlarms(private val activity: Activity) {
                 setOnClickListener {
                     if (importBusy || selecting) { toast("Aguarde a seleção do áudio"); return@setOnClickListener }
                     if (save()) {
-                        try {
+                        dialog.dismiss()
+                        if (!launchPicker(kind) { intent, request ->
                             @Suppress("DEPRECATION")
-                            activity.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                                addCategory(Intent.CATEGORY_OPENABLE); type = "audio/*"
-                            }, if (kind == Kind.TEMPERATURE) PICK_TEMPERATURE else PICK_RPM)
-                            selecting = true
-                            dialog.dismiss()
-                        } catch (_: Exception) { toast("Seletor de áudio indisponível neste aparelho") }
+                            activity.startActivityForResult(intent, request)
+                        }) {
+                            toast("Abrindo os áudios do aparelho no TechRace")
+                            browseAudio(kind, false)
+                        }
+
                     }
                 }
+            })
+            box.addView(Button(activity).apply {
+                text = "Áudios do aparelho para ${kind.label}"
+                setOnClickListener { if (!importBusy && !browsing && save()) { dialog.dismiss(); browseAudio(kind, false) } }
+            })
+            box.addView(Button(activity).apply {
+                text = "Sons do sistema para ${kind.label}"
+                setOnClickListener { if (!importBusy && !browsing && save()) { dialog.dismiss(); browseAudio(kind, true) } }
             })
             box.addView(Button(activity).apply {
                 text = "Testar som de ${kind.label}"
@@ -184,6 +206,104 @@ class TelemetryAlarms(private val activity: Activity) {
         dialog.show()
     }
 
+    /** Try actual launches; some head units cannot resolve document activities at all. */
+    internal fun launchPicker(kind: Kind, launch: (Intent, Int) -> Unit): Boolean {
+        val request = if (kind == Kind.TEMPERATURE) PICK_TEMPERATURE else PICK_RPM
+        val candidates = listOf(
+            Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "audio/*" },
+            Intent(Intent.ACTION_GET_CONTENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "audio/*" },
+            Intent(Intent.ACTION_PICK).apply { setDataAndType(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, "audio/*") },
+            Intent(Intent.ACTION_GET_CONTENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "*/*" }
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            try {
+                launch(intent, request)
+                selecting = true
+                return true
+            } catch (_: ActivityNotFoundException) {
+                // Try the next installed gallery/file manager, then our own list.
+            } catch (_: SecurityException) {
+                // Broken/restricted vendor activities must not prevent local selection.
+            }
+        }
+        selecting = false
+        return false
+    }
+
+    private fun audioPermission() = if (Build.VERSION.SDK_INT >= 33)
+        android.Manifest.permission.READ_MEDIA_AUDIO else android.Manifest.permission.READ_EXTERNAL_STORAGE
+
+    fun onRequestPermissionsResult(request: Int, grants: IntArray): Boolean {
+        val kind = when (request) {
+            AUDIO_PERMISSION_TEMPERATURE -> Kind.TEMPERATURE
+            AUDIO_PERMISSION_RPM -> Kind.RPM
+            else -> return false
+        }
+        if (grants.isNotEmpty() && grants.all { it == PackageManager.PERMISSION_GRANTED }) browseAudio(kind, false)
+        else showAudioUnavailable(kind, "Sem permissão para acessar os áudios do aparelho. Você ainda pode escolher um som do sistema.")
+        return true
+    }
+
+    private fun showAudioUnavailable(kind: Kind, message: String) {
+        if (closed || activity.isFinishing || activity.isDestroyed) return
+        if (!visible) { reopen = true; return }
+        AlertDialog.Builder(activity).setTitle("Seleção de áudio")
+            .setMessage(message)
+            .setPositiveButton("Sons do sistema") { _, _ -> browseAudio(kind, true) }
+            .setNegativeButton("Voltar") { _, _ -> showSettings() }
+            .setOnCancelListener { showSettings() }.show()
+    }
+
+    private fun browseAudio(kind: Kind, system: Boolean) {
+        if (closed || activity.isFinishing || activity.isDestroyed) return
+        if (!visible) { pendingBrowse = kind to system; return }
+        if (!system && activity.checkSelfPermission(audioPermission()) != PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(arrayOf(audioPermission()),
+                if (kind == Kind.TEMPERATURE) AUDIO_PERMISSION_TEMPERATURE else AUDIO_PERMISSION_RPM)
+            return
+        }
+        if (browsing || importBusy) return
+        browsing = true
+        toast("Procurando áudios…")
+        fileExecutor.execute {
+            val entries = mutableListOf<Pair<String, Uri>>()
+            var failure: String? = null
+            try {
+                val collection = if (system) MediaStore.Audio.Media.INTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                activity.contentResolver.query(collection,
+                    arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME),
+                    null, null, MediaStore.Audio.Media.DISPLAY_NAME + " ASC")?.use { cursor ->
+                    while (cursor.moveToNext() && entries.size < 2000) {
+                        val id = cursor.getLong(0)
+                        val name = cursor.getString(1) ?: "Áudio $id"
+                        entries.add(name to ContentUris.withAppendedId(collection, id))
+                    }
+                }
+            } catch (e: Exception) { failure = e.message ?: "Lista indisponível" }
+            val error = failure
+            handler.post {
+                browsing = false
+                if (closed || activity.isFinishing || activity.isDestroyed) return@post
+                if (!visible) { pendingBrowse = kind to system; return@post }
+                if (entries.isEmpty() || error != null) {
+                    if (system) {
+                        toast("Nenhum som do sistema disponível. O som anterior foi mantido.")
+                        showSettings()
+                    } else showAudioUnavailable(kind, if (error != null)
+                        "Não foi possível listar os áudios. O som anterior foi mantido."
+                        else "Nenhum áudio encontrado na biblioteca do aparelho. Copie um MP3 para a pasta Music e tente novamente, ou escolha um som do sistema.")
+                    return@post
+                }
+                AlertDialog.Builder(activity)
+                    .setTitle("${if (system) "Sons do sistema" else "Áudios do aparelho"} • ${kind.label}")
+                    .setItems(entries.map { it.first }.toTypedArray()) { _, index -> importAudio(kind, entries[index].second) }
+                    .setNegativeButton("Voltar") { _, _ -> showSettings() }
+                    .setOnCancelListener { showSettings() }.show()
+            }
+        }
+    }
+
     fun onActivityResult(request: Int, result: Int, data: Intent?): Boolean {
         val kind = when (request) {
             PICK_TEMPERATURE -> Kind.TEMPERATURE
@@ -193,7 +313,12 @@ class TelemetryAlarms(private val activity: Activity) {
         selecting = false
         val uri = data?.data
         if (result != Activity.RESULT_OK || uri == null) { showSettings(); return true }
-        if (importBusy || closed) return true
+        importAudio(kind, uri)
+        return true
+    }
+
+    private fun importAudio(kind: Kind, uri: Uri) {
+        if (importBusy || closed) return
         importBusy = true
         toast("Importando som…")
         fileExecutor.execute {
@@ -246,7 +371,6 @@ class TelemetryAlarms(private val activity: Activity) {
                 if (!activity.isFinishing && !activity.isDestroyed) showSettings()
             }
         }
-        return true
     }
 
     @Suppress("DEPRECATION")
