@@ -2104,6 +2104,7 @@ class MainActivity : Activity() {
                             .format(java.util.Date())
                     } else {
                         lastError = failure ?: "Resposta inválida"
+                        telemetryAlarms.readingFailed()
                         dashboard.markCommunicationFailure()
                         liveFailureStreak++
                         if (liveFailureStreak >= MAX_LIVE_FAILURES_BEFORE_PAUSE) {

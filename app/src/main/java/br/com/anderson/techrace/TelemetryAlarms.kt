@@ -15,6 +15,7 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.widget.*
@@ -39,7 +40,7 @@ class TelemetryAlarms(private val activity: Activity) {
     private val handler = Handler(Looper.getMainLooper())
     private val fileExecutor = Executors.newSingleThreadExecutor()
     private val temperature = ThresholdAlarm(3.0)
-    private val rpm = ThresholdAlarm(200.0)
+    private val rpm = ThresholdAlarm(200.0, holdMs = 1000L)
     private val audio = activity.getSystemService(Activity.AUDIO_SERVICE) as AudioManager
     private val queue = linkedSetOf<Kind>()
     private var player: MediaPlayer? = null
@@ -65,9 +66,11 @@ class TelemetryAlarms(private val activity: Activity) {
         handler.postDelayed(stale, 4000)
         if (temperature.update(temperatureC?.toDouble(), enabled(Kind.TEMPERATURE), limit(Kind.TEMPERATURE).toDouble()))
             announce(Kind.TEMPERATURE)
-        if (rpm.update(rpmValue.takeIf { it.isFinite() && it in 0.0..16000.0 }, enabled(Kind.RPM), limit(Kind.RPM).toDouble()))
+        if (rpm.update(rpmValue.takeIf { it.isFinite() && it in 0.0..16000.0 }, enabled(Kind.RPM), limit(Kind.RPM).toDouble(), SystemClock.elapsedRealtime()))
             announce(Kind.RPM)
     }
+    fun readingFailed() { rpm.invalidatePending() }
+
     private fun announce(kind: Kind) {
         toast("Alarme: ${kind.label} acima de ${limit(kind)} ${kind.unit}")
         queue.add(kind)
@@ -98,7 +101,7 @@ class TelemetryAlarms(private val activity: Activity) {
         if (!visible) { reopen = true; return }
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(28, 12, 28, 12) }
         box.addView(TextView(activity).apply {
-            text = "Avisos com o app aberto e recebendo leituras reais. Cada alarme toca uma vez ao ultrapassar o limite, por até 10 segundos. Rearma ao cair 3 °C ou 200 rpm abaixo do limite.\n\nA temperatura é a indicada pelo sensor TechRace. Confira o volume de alarme da multimídia/celular."
+            text = "Avisos com o app aberto e recebendo leituras reais. Cada alarme toca uma vez ao ultrapassar o limite, por até 10 segundos. O RPM precisa permanecer acima do limite por mais de 1 segundo; picos isolados não acionam o som. Rearma ao cair 3 °C ou 200 rpm abaixo do limite.\n\nA temperatura é a indicada pelo sensor TechRace. Confira o volume de alarme da multimídia/celular."
         })
         val checks = mutableMapOf<Kind, CheckBox>()
         val limits = mutableMapOf<Kind, EditText>()

@@ -39,4 +39,51 @@ class ThresholdAlarmTest {
         assertFalse(temp.update(102.0, true, 100.0))
         assertFalse(rpm.update(6200.0, false, 6000.0))
     }
+    @Test fun rpmSpikeMustRemainHighForStrictlyMoreThanOneSecond() {
+        val alarm = ThresholdAlarm(200.0, holdMs = 1000L)
+        assertFalse(alarm.update(5100.0, true, 5000.0, 0))
+        assertFalse(alarm.update(5200.0, true, 5000.0, 500))
+        assertFalse(alarm.update(5300.0, true, 5000.0, 1000))
+        assertTrue(alarm.update(5400.0, true, 5000.0, 1001))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 1500))
+    }
+
+    @Test fun separateSpikesAndEqualityDoNotAccumulateHoldTime() {
+        val alarm = ThresholdAlarm(200.0, holdMs = 1000L)
+        assertFalse(alarm.update(6000.0, true, 5000.0, 0))
+        assertFalse(alarm.update(3000.0, true, 5000.0, 250))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 500))
+        assertFalse(alarm.update(5000.0, true, 5000.0, 1250))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 1500))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 2500))
+        assertTrue(alarm.update(6000.0, true, 5000.0, 2750))
+    }
+
+    @Test fun failedReadingAndLongGapsRestartConfirmationWithoutReplayingLatchedAlarm() {
+        val alarm = ThresholdAlarm(200.0, holdMs = 1000L)
+        assertFalse(alarm.update(6000.0, true, 5000.0, 0))
+        alarm.invalidatePending()
+        assertFalse(alarm.update(6000.0, true, 5000.0, 1200))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 6000))
+        assertTrue(alarm.update(6000.0, true, 5000.0, 7100))
+        alarm.invalidatePending()
+        assertFalse(alarm.update(6000.0, true, 5000.0, 9000))
+        assertFalse(alarm.update(4800.0, true, 5000.0, 9100))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 9200))
+        assertTrue(alarm.update(6000.0, true, 5000.0, 10300))
+    }
+
+    @Test fun invalidSamplesDisableAndResetCannotReusePreviousHoldTime() {
+        val alarm = ThresholdAlarm(200.0, holdMs = 1000L)
+        assertFalse(alarm.update(6000.0, true, 5000.0, 0))
+        assertFalse(alarm.update(null, true, 5000.0, 800))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 1200))
+        assertFalse(alarm.update(6000.0, false, 5000.0, 2300))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 2400))
+        alarm.reset()
+        assertFalse(alarm.update(6000.0, true, 5000.0, 3600))
+        assertFalse(alarm.update(6000.0, true, 5000.0, 100)) // backwards clock
+        assertTrue(alarm.update(6000.0, true, 5000.0, 1200))
+    }
+
 }
