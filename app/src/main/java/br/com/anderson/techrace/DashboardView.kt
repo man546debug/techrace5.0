@@ -55,6 +55,10 @@ class DashboardView(context: Context) : View(context) {
     private var gaugeTouchX = 0f
     private var gaugeTouchY = 0f
     private var gaugeTouchStarted = false
+    private var mapTouchStarted = false
+    private val mapDisplay = MapDisplay(context)
+    val mapInMbar: Boolean get() = mapDisplay.inMbar
+    val displayedMap: Double get() = if (mapInMbar) mapDisplay.pressure(mapVoltage) else mapVoltage
     private val gaugeTouchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var hasData = false
     var rpm = 0.0
@@ -216,7 +220,8 @@ class DashboardView(context: Context) : View(context) {
         drawResponsiveHeader(c, geometry)
         drawResponsiveConnection(c, geometry.connection)
         drawResponsiveGauge(c, geometry.gauge)
-        drawResponsiveMetric(c, geometry.map, "MAP", format(mapVoltage, 2), "Volts", "Escala do EXE", blue, graphMap, 5f)
+        drawResponsiveMetric(c, geometry.map, "MAP", format(displayedMap, if (mapInMbar) 0 else 2),
+            if (mapInMbar) "mbar" else "Volts", if (mapInMbar) "Estimado · toque para V" else "Toque para mbar", blue, graphMap, 5f)
         drawResponsiveMetric(c, geometry.lambda, "LAMBDA (SONDA)", if (hasData) "$lambdaMv" else "--", "mV", lambdaText(), purple, graphLambda, 5000f)
         drawResponsiveCard(c, geometry.cards[0], "INJEÇÃO", if (injectionMs > 0) format(injectionMs, 2) else "--", "ms", "PW", green)
         drawResponsiveCard(c, geometry.cards[1], "CORREÇÃO", if (hasData) signed(correction, 1) else "--", "%", "Acréscimo final", orange)
@@ -436,6 +441,7 @@ class DashboardView(context: Context) : View(context) {
         val y = event.y / drawScale
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                mapTouchStarted = geometry.map.contains(x, y)
                 gaugeTouchStarted = geometry.gauge.contains(x, y)
                 gaugeTouchX = event.x
                 gaugeTouchY = event.y
@@ -443,6 +449,7 @@ class DashboardView(context: Context) : View(context) {
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                mapTouchStarted = false
                 gaugeTouchStarted = false
                 parent?.requestDisallowInterceptTouchEvent(false)
                 return true
@@ -450,6 +457,15 @@ class DashboardView(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 val dx = event.x - gaugeTouchX
                 val dy = event.y - gaugeTouchY
+                if (mapTouchStarted) {
+                    mapTouchStarted = false
+                    if (geometry.map.contains(x, y) && abs(dx) <= gaugeTouchSlop && abs(dy) <= gaugeTouchSlop) {
+                        performClick()
+                        mapDisplay.toggle()
+                        invalidate()
+                    }
+                    return true
+                }
                 if (gaugeTouchStarted) {
                     gaugeTouchStarted = false
                     parent?.requestDisallowInterceptTouchEvent(false)

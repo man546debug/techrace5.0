@@ -11,8 +11,8 @@ android {
         applicationId = "br.com.anderson.techrace"
         minSdk = 24
         targetSdk = 36
-        versionCode = 75
-        versionName = "6.0.6"
+        versionCode = 76
+        versionName = "7.0"
         resValue("string", "app_name", "TechRace Flex ECU $versionName")
     }
 
