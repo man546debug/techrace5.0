@@ -54,6 +54,11 @@ class DashboardRenderingTest {
                 event.recycle()
                 assertEquals(DashboardView.Nav.entries[i], tapped)
             }
+            view.setTurboIndicator(true, 68.0)
+            view.draw(Canvas(bitmap))
+            val turboOutput = File("build/dashboard-previews/dashboard-turbo-${w}x$h.png")
+            turboOutput.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) }
+            view.setTurboIndicator(false, 0.0)
             bitmap.recycle()
         }
     }

@@ -2129,6 +2129,7 @@ class MainActivity : Activity() {
             }
             handler.post {
                 if (valid(token) && !demoMode) {
+                    if (adjustmentReadDialog != null || ecuEditorDialog != null || writeInProgress) return@post
                     busy = false
                     lastRx = response.snapshot()
                     val payload = response.payload()

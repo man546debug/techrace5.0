@@ -59,6 +59,7 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
     fun alarm(active: Boolean) { blocked=active; audio.setAlarmMuted(active) }
     fun failed() {
         model.reset(); output=TurboModel.Output(0.0,.7,false); lastSample=0; previewUntil=0
+        audio.fadeValve()
         if(visible && (renderBoost>.01 || config.enabled)) schedule()
         indicator(config.indicator,0.0)
     }
@@ -152,7 +153,10 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
             button("Selecionar áudio de $label") { if(save(false)) { dialog.dismiss(); picker.choose(slot) } }
             button("Áudios do aparelho para $label") { if(save(false)) { dialog.dismiss(); picker.choose(slot,true) } }
             button("Usar áudio original de $label") {
-                prefs.edit().remove("${slot}_file").remove("${slot}_name").commit(); name.text="Áudio de $label: original incorporado"
+                val old = prefs.getString("${slot}_file",null)
+                prefs.edit().remove("${slot}_file").remove("${slot}_name").commit()
+                old?.let { File(it).takeIf { f -> f.parentFile == File(activity.filesDir,"turbo_audio") }?.delete() }
+                name.text="Áudio de $label: original incorporado"
                 if(slot=="valve" && selectedModel.selectedItemPosition==4) selectedModel.setSelection(0)
                 audio.stop()
             }
@@ -166,7 +170,11 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
         box.addView(Button(activity).apply { text="Restaurar configurações de fábrica"; setOnClickListener {
             AlertDialog.Builder(activity).setTitle("Restaurar Turbo Virtual?")
                 .setMessage("Somente as preferências do Turbo Virtual serão restauradas. O simulador ficará desativado.")
-                .setPositiveButton("Restaurar") { _,_-> prefs.edit().clear().commit(); config=readConfig(); failed(); audio.stop(); dialog.dismiss(); showSettings() }
+                .setPositiveButton("Restaurar") { _,_->
+                    audio.stop()
+                    File(activity.filesDir,"turbo_audio").listFiles()?.forEach { it.delete() }
+                    prefs.edit().clear().commit(); config=readConfig(); failed(); dialog.dismiss(); showSettings()
+                }
                 .setNegativeButton("Cancelar",null).show()
         } })
         dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { if(save()) dialog.dismiss() } }

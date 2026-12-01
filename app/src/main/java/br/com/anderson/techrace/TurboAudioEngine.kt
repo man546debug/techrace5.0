@@ -23,6 +23,10 @@ class TurboAudioEngine(private val context: Context) {
     private var valveStream = 0
     private var pendingValve: Pair<Int, Float>? = null
     private var valvePlayer: MediaPlayer? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var valveVolume = 0f
+    private var valveEpoch = 0
+    private val valveTimeout = Runnable { stopValve() }
     private val attrs = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME)
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()
 
@@ -46,7 +50,7 @@ class TurboAudioEngine(private val context: Context) {
                     p.prepareAsync()
                 }
                 custom?.let {
-                    val v = if (muted) 0f else (volume / 100f * level / 100f).coerceIn(0f, 1f)
+                    val v = if (muted) 0f else (volume / 100.0 * level / 100.0).coerceIn(0.0, 1.0).toFloat()
                     it.setVolume(v, v)
                     if (it.isPlaying) it.playbackParams = PlaybackParams().setSpeed(pitch.toFloat().coerceIn(.5f, 2f))
                 }
@@ -128,6 +132,9 @@ class TurboAudioEngine(private val context: Context) {
         if (muted || volume == 0) return
         stopValve()
         val v = volume.coerceIn(0,100) / 100f
+        valveVolume = v
+        handler.removeCallbacks(valveTimeout)
+        handler.postDelayed(valveTimeout, 12000)
         if (model == 4 && path != null) {
             try {
                 val p = MediaPlayer(); valvePlayer = p
@@ -154,7 +161,24 @@ class TurboAudioEngine(private val context: Context) {
         if (value) { stopValve(); releaseCustom() }
         // PCM gain has faded to zero while muted; release resumes through the gain ramp.
     }
+    fun fadeValve() {
+        pendingValve = null
+        val token = ++valveEpoch
+        val initial = valveVolume
+        fun step(index: Int) {
+            if (valveEpoch != token) return
+            val gain = initial * (1 - index / 8f).coerceAtLeast(0f)
+            try {
+                if (valveStream != 0) pool?.setVolume(valveStream, gain, gain)
+                valvePlayer?.setVolume(gain,gain)
+            } catch (_: Exception) {}
+            if(index >= 8) stopValve() else handler.postDelayed({ step(index + 1) },20)
+        }
+        step(0)
+    }
     private fun stopValve() {
+        valveEpoch++
+        handler.removeCallbacks(valveTimeout)
         pendingValve = null
         if (valveStream != 0) pool?.stop(valveStream)
         valveStream = 0
