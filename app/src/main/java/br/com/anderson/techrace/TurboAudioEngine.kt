@@ -115,6 +115,7 @@ class TurboAudioEngine(private val context: Context) {
         }
     }
 
+    fun prepareValves() { try { ensurePool() } catch (_: Exception) {} }
     private fun ensurePool() {
         if (pool != null) return
         val p = SoundPool.Builder().setMaxStreams(1).setAudioAttributes(attrs).build()

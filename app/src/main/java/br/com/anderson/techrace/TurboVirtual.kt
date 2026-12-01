@@ -45,6 +45,7 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
         mapZeroVolts=prefs.getFloat("mapZeroVolts",0f).toDouble(),map1000Volts=prefs.getFloat("map1000Volts",2.5f).toDouble())
     fun start() {
         visible=true; picker.start()
+        if(config.enabled && config.valve) audio.prepareValves()
         if (Build.VERSION.SDK_INT>=33) activity.registerReceiver(noisy,IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),Context.RECEIVER_NOT_EXPORTED)
         else { @Suppress("DEPRECATION") activity.registerReceiver(noisy,IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY)) }
         handler.removeCallbacks(tick)
@@ -77,8 +78,8 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
             val now=SystemClock.elapsedRealtime()
             val preview=previewWhistle && now<previewUntil
             if(lastSample!=0L && now-lastSample>4000) { model.reset(); output=TurboModel.Output(0.0,.7,false); lastSample=0 }
-            val target=if(preview) 65.0 else if(config.enabled && lastSample!=0L) output.boost else 0.0
-            renderBoost += (target-renderBoost)*.16
+            val target=if(preview) 65.0 else if(config.enabled && lastSample!=0L && !output.lifting) output.boost else 0.0
+            renderBoost += (target-renderBoost)*(if(output.lifting && !preview) .5 else .16)
             if(abs(renderBoost)<.01) renderBoost=0.0
             audio.update(if((config.whistle && config.enabled)||preview) renderBoost else 0.0,
                 if(preview) 1.4 else output.pitch,config.whistleVolume,prefs.getString("whistle_file",null))
@@ -145,7 +146,9 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
             sliders.forEach { (key,v)->edit.putInt(key,v.first.progress+v.second) }
             edit.putInt("model",selectedModel.selectedItemPosition).putFloat("mapZeroVolts",z.toFloat()).putFloat("map1000Volts",f.toFloat())
             if(!edit.commit()) { toast("Não foi possível salvar o Turbo Virtual"); return false }
-            config=readConfig(); failed(); schedule(); return true
+            config=readConfig(); failed()
+            if(config.enabled && config.valve) audio.prepareValves()
+            schedule(); return true
         }
         for ((slot,label) in listOf("whistle" to "assobio","valve" to "espirro")) {
             val name=TextView(activity).apply { text="Áudio de $label: ${prefs.getString("${slot}_name","original incorporado")}" }; box.addView(name)

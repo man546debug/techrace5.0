@@ -36,3 +36,7 @@ for name, duration, style in [('turbo_pshh',1.15,0),('turbo_flutter',1.0,1),
     s *= np.minimum(1,(duration-t)/.025)
     save(name,s)
 print('Generated original seamless loop and four original valve effects')
+
+# Keep the approved whistle when regenerating all built-in turbo assets.
+import runpy
+runpy.run_path(str(Path(__file__).with_name("generate_approved_whistle.py")), run_name="__main__")

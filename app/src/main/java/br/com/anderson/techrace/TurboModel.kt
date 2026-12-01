@@ -20,13 +20,16 @@ data class TurboConfig(
 }
 
 class TurboModel {
-    data class Output(val boost: Double, val pitch: Double, val blowOff: Boolean)
+    data class Output(val boost: Double, val pitch: Double, val blowOff: Boolean, val lifting: Boolean = false)
     var turboVirtualBoost = 0.0; private set // percent, not pressure
     private val samples = ArrayDeque<DoubleArray>()
     private var lastAt: Long? = null
     private var filteredRpm = 0.0
     private var filteredMap = 0.0
     private var previousMap = 0.0
+    private var previousInjection = 0.0
+    private var lifting = false
+    private var lowestLiftInjection = 0.0
     private var loadSince: Long? = null
     private var armed = false
     private var peakMap = 0.0
@@ -35,6 +38,7 @@ class TurboModel {
         samples.clear(); lastAt = null; turboVirtualBoost = 0.0
         filteredRpm = 0.0; filteredMap = 0.0; previousMap = 0.0
         loadSince = null; armed = false; peakMap = 0.0; lastBlow = null
+        previousInjection = 0.0; lifting = false; lowestLiftInjection = 0.0
     }
     fun update(rpm: Double, map: Double, injection: Double, now: Long, c: TurboConfig): Output {
         val old = lastAt
@@ -55,20 +59,45 @@ class TurboModel {
         // Median rejects isolated RPM and MAP spikes; EMA smooths the confirmed trend.
         filteredRpm += alpha * (r - filteredRpm)
         filteredMap += alpha * (m - filteredMap)
-        val loaded = filteredRpm >= c.startRpm && m >= c.minMap && inj > 0.2
+        val sensitivity = c.sensitivity.coerceIn(0,100)
+        val ratio = .45 + sensitivity * .0035
+        val minimumInjectionDrop = .9 - sensitivity * .004
+        fun injectionDropped(value: Double) = previousInjection >= 1.0 &&
+            previousInjection - value >= minimumInjectionDrop && value <= previousInjection * ratio
+        val rawInjectionDrop = injectionDropped(injection)
+        // Fast path: two independent channels agree in the first valid received sample.
+        // An isolated bad RPM, MAP or injection value cannot trigger this path by itself.
+        val fastLift = rawInjectionDrop && previousMap - map >= 75 - sensitivity * .4 && dt <= 1.5
+        // If MAP arrives later, the median confirms two low injection samples, without
+        // making the valve wait for the slower MAP/boost smoothing filters.
+        val injectionLift = injectionDropped(inj) && injectionDropped(injection) && map <= previousMap + 15
+        val drop = previousMap - m
+        val requiredDrop = 230.0 - sensitivity * 1.5
+        val falling = drop / dt >= (400 - sensitivity * 2.5) && peakMap - m >= requiredDrop
+        val release = fastLift || injectionLift || falling
+
+        if (lifting) {
+            lowestLiftInjection = minOf(lowestLiftInjection,injection)
+            val reopened = inj >= lowestLiftInjection * 1.3 + .25 &&
+                injection >= lowestLiftInjection * 1.3 + .25 && m >= c.minMap && map >= c.minMap
+            if (reopened) lifting = false
+        }
+        val blow = c.valve && armed && !lifting && release && r >= max(1100,c.startRpm-200) &&
+            (lastBlow == null || now-lastBlow!! >= c.cooldownMs)
+        if (release) {
+            lifting = true; lowestLiftInjection = injection
+            armed = false; peakMap = 0.0; loadSince = null
+            if (blow) lastBlow = now
+        }
+        val loaded = !lifting && filteredRpm >= c.startRpm && m >= c.minMap && inj > .2
         if (loaded) {
             if (loadSince == null) loadSince = now
-            peakMap = max(peakMap, m)
-            if (now - loadSince!! >= 600 && turboVirtualBoost >= 12) armed = true
+            peakMap = max(peakMap,m)
+            if (now-loadSince!! >= 600 && turboVirtualBoost >= 12) armed = true
         } else loadSince = null
-        val drop = previousMap - m
-        val requiredDrop = 230.0 - c.sensitivity.coerceIn(0, 100) * 1.5
-        val falling = drop / dt >= (400 - c.sensitivity * 2.5) && peakMap - m >= requiredDrop
-        val blow = c.valve && armed && falling && r >= max(1100, c.startRpm - 200) &&
-            (lastBlow == null || now - lastBlow!! >= c.cooldownMs)
-        if (blow) { armed = false; lastBlow = now; peakMap = 0.0; loadSince = null }
-        if (m < c.minMap - 100 && !blow) { armed = false; peakMap = 0.0 }
+        if (m < c.minMap-100 && !blow) { armed = false; peakMap = 0.0 }
         previousMap = m
+        previousInjection = inj
         val rpmLoad = ((filteredRpm - c.startRpm + 500) / 4000.0).coerceIn(0.0, 1.0)
         val mapLoad = ((filteredMap - c.minMap + 80) / (1080.0 - c.minMap)).coerceIn(0.0, 1.0)
         val injectionLoad = (inj / 8.0).coerceIn(0.0, 1.0)
@@ -77,7 +106,8 @@ class TurboModel {
         val tau = (if (target > turboVirtualBoost) c.fillMs else c.decayMs).coerceAtLeast(100) / 1000.0
         turboVirtualBoost += (1 - exp(-dt / tau)) * (target - turboVirtualBoost)
         if (blow) turboVirtualBoost *= 0.45
-        val pitch = (0.65 + 1.2 * turboVirtualBoost / 100 + filteredRpm / 12000).coerceIn(0.5, 2.0)
-        return Output(turboVirtualBoost, pitch, blow)
+        // Boost already combines RPM and load. Match the approved C preview's pitch range.
+        val pitch = (0.72 + 0.82 * turboVirtualBoost / 100).coerceIn(0.5, 2.0)
+        return Output(turboVirtualBoost, pitch, blow, lifting)
     }
 }

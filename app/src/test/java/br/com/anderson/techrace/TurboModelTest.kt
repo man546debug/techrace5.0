@@ -29,13 +29,13 @@ class TurboModelTest {
         val good=reference.update(2200.0,900.0,5.0,2250,config)
         assertEquals(good.boost,bad.boost,.00001); assertFalse(bad.blowOff)
     }
-    @Test fun oneMapDipDoesNotFireValveButConfirmedLiftDoes() {
+    @Test fun isolatedMapDipDoesNotFireButInjectionAndMapLiftFireImmediately() {
         val model=TurboModel(); run(model,4000.0,980.0,8.0,0,3000)
-        assertFalse(model.update(4000.0,300.0,1.0,3250,config).blowOff)
+        assertFalse(model.update(4000.0,300.0,8.0,3250,config).blowOff)
         assertFalse(model.update(4000.0,980.0,8.0,3500,config).blowOff)
         assertFalse(model.update(4000.0,980.0,8.0,3750,config).blowOff)
-        assertFalse(model.update(3800.0,300.0,1.0,4000,config).blowOff)
-        assertTrue(model.update(3700.0,280.0,1.0,4250,config).blowOff)
+        assertTrue(model.update(3800.0,300.0,1.0,4000,config).blowOff)
+        assertFalse(model.update(3700.0,280.0,1.0,4250,config).blowOff)
         assertTrue(run(model,3500.0,280.0,1.0,4500,6000).none { it.blowOff })
     }
     @Test fun shortLoadCannotArmValve() {
@@ -81,6 +81,41 @@ class TurboModelTest {
     }
     @Test fun zeroIntensityProducesNoVirtualBoost() {
         assertTrue(run(TurboModel(),4500.0,990.0,9.0,0,5000,config.copy(intensity=0)).all { it.boost == 0.0 && !it.blowOff })
+    }
+
+    @Test fun isolatedInjectionDipDoesNotFireValve() {
+        val model=TurboModel(); run(model,4000.0,980.0,8.0,0,3000)
+        assertFalse(model.update(4000.0,980.0,1.0,3250,config).blowOff)
+        assertFalse(model.update(4000.0,980.0,8.0,3500,config).blowOff)
+    }
+    @Test fun fuelCutWithLaggingMapIsConfirmedBySecondInjectionSample() {
+        val model=TurboModel(); run(model,4000.0,980.0,8.0,0,3000)
+        assertFalse(model.update(4000.0,980.0,0.0,3250,config).blowOff)
+        val lift=model.update(4000.0,980.0,0.0,3500,config)
+        assertTrue(lift.blowOff); assertTrue(lift.lifting)
+        assertFalse(model.update(4000.0,980.0,0.0,3750,config).blowOff)
+    }
+    @Test fun steadyAccelerationCanKeepWhistlingBeyondTheEightSecondPreview() {
+        val model=TurboModel()
+        val readings=run(model,4000.0,980.0,8.0,0,20000)
+        assertTrue(readings.last().boost>20.0)
+        assertFalse(readings.last().lifting)
+        assertTrue(readings.none { it.blowOff })
+        val lift=model.update(3800.0,300.0,1.0,20250,config)
+        assertTrue(lift.blowOff); assertTrue(lift.lifting)
+    }
+    @Test fun smallInjectionVariationUnderLoadDoesNotRelease() {
+        val model=TurboModel(); run(model,4000.0,980.0,8.0,0,3000)
+        assertFalse(model.update(4000.0,960.0,7.0,3250,config).blowOff)
+        assertFalse(model.update(4000.0,980.0,7.5,3500,config).blowOff)
+    }
+    @Test fun openingThrottleAgainClearsLiftLatchAndRearmsForNextRelease() {
+        val model=TurboModel(); run(model,4000.0,980.0,8.0,0,3000)
+        assertTrue(model.update(3800.0,300.0,1.0,3250,config).blowOff)
+        run(model,3500.0,300.0,1.0,3500,4250)
+        val again=run(model,4000.0,980.0,8.0,4500,7500)
+        assertFalse(again.last().lifting); assertTrue(again.last().boost>20)
+        assertTrue(model.update(3800.0,300.0,1.0,7750,config).blowOff)
     }
 
 }
