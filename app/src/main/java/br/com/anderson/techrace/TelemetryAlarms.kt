@@ -11,7 +11,7 @@ import android.provider.MediaStore
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.media.RingtoneManager
+import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -40,11 +40,15 @@ class TelemetryAlarms(private val activity: Activity) {
     private val prefs = activity.getSharedPreferences("techrace_alarms", Activity.MODE_PRIVATE)
     private val handler = Handler(Looper.getMainLooper())
     private val fileExecutor = Executors.newSingleThreadExecutor()
-    private val temperature = ThresholdAlarm(3.0)
+    private val temperature = ThresholdAlarm(3.0, repeatMs = 60000L)
     private val rpm = ThresholdAlarm(200.0, holdMs = 1000L)
     private val audio = activity.getSystemService(Activity.AUDIO_SERVICE) as AudioManager
     private val queue = linkedSetOf<Kind>()
     private var player: MediaPlayer? = null
+    private var playingKind: Kind? = null
+    private var enhancer: LoudnessEnhancer? = null
+    private var boostUnavailableReported = false
+    private val priority = AlarmAudioPriority(audio)
     private var previewVolume: Pair<Kind, Int>? = null
     private var closed = false
     private var visible = false
@@ -59,14 +63,19 @@ class TelemetryAlarms(private val activity: Activity) {
     private fun key(kind: Kind, field: String) = "${kind.key}_$field"
     fun enabled(kind: Kind) = prefs.getBoolean(key(kind, "enabled"), false)
     fun limit(kind: Kind) = prefs.getInt(key(kind, "limit"), kind.defaultLimit)
-    fun volume(kind: Kind) = prefs.getInt(key(kind, "volume"), 100).coerceIn(0, 100)
+    fun volume(kind: Kind) = prefs.getInt(key(kind, "volume"), 100).coerceIn(0, maximumVolume(kind))
+    fun maximumVolume(kind: Kind) = if (kind == Kind.TEMPERATURE) 200 else 100
     fun soundName(kind: Kind) = prefs.getString(key(kind, "name"), "TechRace • ${kind.label} (incorporado)")!!
     internal fun defaultSound(kind: Kind): Uri = Uri.parse("android.resource://${activity.packageName}/${if (kind == Kind.TEMPERATURE) R.raw.alarm_temperature else R.raw.alarm_rpm}")
 
     fun update(temperatureC: Int?, rpmValue: Double) {
         handler.removeCallbacks(stale)
         handler.postDelayed(stale, 4000)
-        if (temperature.update(temperatureC?.toDouble(), enabled(Kind.TEMPERATURE), limit(Kind.TEMPERATURE).toDouble()))
+        if (temperatureC == null || !enabled(Kind.TEMPERATURE) || temperatureC <= limit(Kind.TEMPERATURE)) {
+            queue.remove(Kind.TEMPERATURE)
+            if (playingKind == Kind.TEMPERATURE) finishSound()
+        }
+        if (temperature.update(temperatureC?.toDouble(), enabled(Kind.TEMPERATURE), limit(Kind.TEMPERATURE).toDouble(), SystemClock.elapsedRealtime()))
             announce(Kind.TEMPERATURE)
         if (rpm.update(rpmValue.takeIf { it.isFinite() && it in 0.0..16000.0 }, enabled(Kind.RPM), limit(Kind.RPM).toDouble(), SystemClock.elapsedRealtime()))
             announce(Kind.RPM)
@@ -103,11 +112,16 @@ class TelemetryAlarms(private val activity: Activity) {
         if (!visible) { reopen = true; return }
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(28, 12, 28, 12) }
         box.addView(TextView(activity).apply {
-            text = "Avisos com o app aberto e recebendo leituras reais. Cada alarme toca uma vez ao ultrapassar o limite, por até 10 segundos. O RPM precisa permanecer acima do limite por mais de 1 segundo; picos isolados não acionam o som. Rearma ao cair 3 °C ou 200 rpm abaixo do limite.\n\nA temperatura é a indicada pelo sensor TechRace. Confira o volume de alarme da multimídia/celular."
+            text = "Avisos com o app aberto e recebendo leituras reais. Temperatura: aviso imediato ao ultrapassar o limite e repetição a cada 1 minuto enquanto a leitura continuar acima dele. Cada aviso toca por 10 segundos, repetindo o arquivo se necessário. RPM: um aviso por ultrapassagem, por até 10 segundos. O RPM precisa permanecer acima do limite por mais de 1 segundo; picos isolados não acionam o som. Rearma ao cair 3 °C ou 200 rpm abaixo do limite.\n\nA temperatura é a indicada pelo sensor TechRace. Temperatura: 0–100% ajusta o volume; 101–200% acrescenta ganho digital de até +6 dB e usa temporariamente o volume máximo de alarme do Android. O ganho depende do suporte do aparelho; 200% não significa o dobro do volume percebido."
         })
         val checks = mutableMapOf<Kind, CheckBox>()
         val limits = mutableMapOf<Kind, EditText>()
         val volumes = mutableMapOf<Kind, SeekBar>()
+        val duckMusic = CheckBox(activity).apply {
+            text = "Reduzir música durante o alarme de temperatura e restaurar ao terminar"
+            isChecked = prefs.getBoolean("temperature_duck_music", true)
+        }
+        box.addView(duckMusic)
         val dialog = AlertDialog.Builder(activity).setTitle("Alarmes de temperatura e RPM")
             .setView(ScrollView(activity).apply { addView(box) })
             .setPositiveButton("Salvar", null).setNegativeButton("Fechar", null).create()
@@ -122,7 +136,7 @@ class TelemetryAlarms(private val activity: Activity) {
                 }
                 values[kind] = value
             }
-            val edit = prefs.edit()
+            val edit = prefs.edit().putBoolean("temperature_duck_music", duckMusic.isChecked)
             for (kind in Kind.values()) {
                 edit.putBoolean(key(kind, "enabled"), checks.getValue(kind).isChecked)
                     .putInt(key(kind, "limit"), values.getValue(kind))
@@ -145,15 +159,15 @@ class TelemetryAlarms(private val activity: Activity) {
             val volumeLabel = TextView(activity).apply { text = "Volume de ${kind.label}: ${volume(kind)}%" }
             box.addView(volumeLabel)
             val slider = SeekBar(activity).apply {
-                max = 100; progress = volume(kind)
+                max = maximumVolume(kind); progress = volume(kind)
                 contentDescription = "Volume do alarme de ${kind.label}"
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
                         volumeLabel.text = "Volume de ${kind.label}: $value%"
                         if (previewVolume?.first == kind) {
                             previewVolume = kind to value
-                            val gain = value / 100f
-                            try { player?.setVolume(gain, gain) } catch (_: IllegalStateException) {}
+                            applyGain(value)
+                            if (kind == Kind.TEMPERATURE) priority.begin(value > 100, value > 0 && duckMusic.isChecked)
                         }
                     }
                     override fun onStartTrackingTouch(bar: SeekBar?) {}
@@ -382,21 +396,24 @@ class TelemetryAlarms(private val activity: Activity) {
     private fun playNext() {
         if (player != null || queue.isEmpty() || closed) return
         val kind = queue.first(); queue.remove(kind)
+        val percent = previewVolume?.takeIf { it.first == kind }?.second ?: volume(kind)
+        if (percent == 0) { previewVolume = null; playNext(); return }
         onPlaybackActive?.invoke(true)
         if (audio.requestAudioFocus(focus, AudioManager.STREAM_ALARM, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             toast("Sem acesso ao áudio. Verifique o som do aparelho"); queue.clear(); onPlaybackActive?.invoke(false); return
         }
         val p = MediaPlayer()
         player = p
+        playingKind = kind
         try {
-            val percent = previewVolume?.takeIf { it.first == kind }?.second ?: volume(kind)
-            val gain = percent / 100f
-            p.setVolume(gain, gain)
+            applyGain(percent)
+            if (kind == Kind.TEMPERATURE) priority.begin(percent > 100, prefs.getBoolean("temperature_duck_music", true))
             p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             val path = prefs.getString(key(kind, "file"), null)
             val uri = path?.let { Uri.fromFile(File(it)) } ?: defaultSound(kind)
             p.setDataSource(activity, uri)
+            p.isLooping = kind == Kind.TEMPERATURE
             p.setOnPreparedListener {
                 if (player === it) {
                     it.start()
@@ -415,11 +432,36 @@ class TelemetryAlarms(private val activity: Activity) {
             finishSound()
         }
     }
+    private fun applyGain(percent: Int) {
+        val p = player ?: return
+        try {
+            val gain = AlarmGain.playerVolume(percent)
+            p.setVolume(gain,gain)
+            val boost = AlarmGain.boostMillibels(percent)
+            if (boost == 0) { enhancer?.release(); enhancer = null }
+            else {
+                val effect = enhancer ?: LoudnessEnhancer(p.audioSessionId).also { enhancer = it }
+                effect.setTargetGain(boost)
+                effect.enabled = true
+            }
+        } catch (_: Exception) {
+            try { enhancer?.release() } catch (_: Exception) {}
+            enhancer = null
+            if (percent > 100 && !boostUnavailableReported) {
+                boostUnavailableReported = true
+                toast("Este aparelho não disponibilizou o ganho extra. O alarme mantém o volume normal e a prioridade de áudio.")
+            }
+        }
+    }
     @Suppress("DEPRECATION")
     private fun releasePlayer() {
         handler.removeCallbacks(timeout)
+        try { enhancer?.release() } catch (_: Exception) {}
+        enhancer = null
         player?.let { try { it.release() } catch (_: Exception) {} }
         player = null
+        playingKind = null
+        priority.end()
         audio.abandonAudioFocus(focus)
     }
     private fun finishSound() { releasePlayer(); previewVolume = null; playNext(); if (player == null && queue.isEmpty()) onPlaybackActive?.invoke(false) }

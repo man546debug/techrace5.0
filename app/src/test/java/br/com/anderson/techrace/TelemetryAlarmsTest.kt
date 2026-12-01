@@ -34,7 +34,7 @@ class TelemetryAlarmsTest {
         try {
             val dialog = open(first.get())
             val widgets = views(dialog.window!!.decorView)
-            assertTrue(widgets.filterIsInstance<CheckBox>().none { it.isChecked })
+            assertTrue(widgets.filterIsInstance<CheckBox>().filter { it.text.startsWith("Ativar alarme") }.none { it.isChecked })
             widgets.filterIsInstance<CheckBox>().single { it.text.contains("Temperatura") }.isChecked = true
             val inputs = widgets.filterIsInstance<EditText>()
             inputs.single { it.contentDescription.toString().contains("Temperatura") }.setText("103")

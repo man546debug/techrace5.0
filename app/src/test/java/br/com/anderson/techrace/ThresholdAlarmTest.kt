@@ -86,4 +86,38 @@ class ThresholdAlarmTest {
         assertTrue(alarm.update(6000.0, true, 5000.0, 1200))
     }
 
+    @Test fun temperatureRepeatsAtOneMinuteAndNeverBeforeIt() {
+        val alarm = ThresholdAlarm(3.0, repeatMs = 60000)
+        assertTrue(alarm.update(101.0,true,100.0,0))
+        for (time in 250L..59750L step 250) assertFalse(alarm.update(110.0,true,100.0,time))
+        assertTrue(alarm.update(110.0,true,100.0,60000))
+        assertFalse(alarm.update(110.0,true,100.0,60001))
+        assertTrue(alarm.update(110.0,true,100.0,120000))
+    }
+    @Test fun temperatureDoesNotRepeatAtOrBelowLimitAndKeepsHysteresis() {
+        val alarm = ThresholdAlarm(3.0, repeatMs = 60000)
+        assertTrue(alarm.update(101.0,true,100.0,0))
+        assertFalse(alarm.update(100.0,true,100.0,60000))
+        assertFalse(alarm.update(98.0,true,100.0,61000))
+        assertTrue(alarm.update(101.0,true,100.0,62000))
+        assertFalse(alarm.update(97.0,true,100.0,63000))
+        assertTrue(alarm.update(101.0,true,100.0,64000))
+    }
+    @Test fun disablingInvalidReadAndResetCancelTemperatureRepeatState() {
+        val alarm = ThresholdAlarm(3.0, repeatMs = 60000)
+        assertTrue(alarm.update(101.0,true,100.0,0))
+        assertFalse(alarm.update(110.0,false,100.0,60000))
+        assertFalse(alarm.update(null,true,100.0,120000))
+        assertTrue(alarm.update(110.0,true,100.0,130000))
+        alarm.reset()
+        assertFalse(alarm.update(90.0,true,100.0,190000))
+    }
+    @Test fun backwardClockCannotCauseRepeatFlood() {
+        val alarm = ThresholdAlarm(3.0, repeatMs = 60000)
+        assertTrue(alarm.update(101.0,true,100.0,100000))
+        assertFalse(alarm.update(101.0,true,100.0,100))
+        assertFalse(alarm.update(101.0,true,100.0,60099))
+        assertTrue(alarm.update(101.0,true,100.0,60100))
+    }
+
 }
