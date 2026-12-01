@@ -79,4 +79,8 @@ class TurboModelTest {
         assertEquals(750.0,c.mapEstimate(1.7),.0001)
         assertEquals(0.0,c.mapEstimate(.1),0.0)
     }
+    @Test fun zeroIntensityProducesNoVirtualBoost() {
+        assertTrue(run(TurboModel(),4500.0,990.0,9.0,0,5000,config.copy(intensity=0)).all { it.boost == 0.0 && !it.blowOff })
+    }
+
 }

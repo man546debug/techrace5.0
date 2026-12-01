@@ -28,6 +28,7 @@ class AdjustmentEntryTest {
     private fun buttons(d: AlertDialog) = views(d.window!!.decorView).filterIsInstance<Button>().map { it.text.toString() }
     private fun enter(a: MainActivity) { (get(a, "dashboard") as DashboardView).onNavClick!!(DashboardView.Nav.AJUSTES) }
     private fun drain(a: MainActivity) {
+        shadowOf(Looper.getMainLooper()).idle() // dispatch confirmation callbacks before the I/O barrier
         (get(a, "ioExecutor") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
         shadowOf(Looper.getMainLooper()).idle()
     }

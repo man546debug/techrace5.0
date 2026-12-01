@@ -73,7 +73,7 @@ class TurboModel {
         val mapLoad = ((filteredMap - c.minMap + 80) / (1080.0 - c.minMap)).coerceIn(0.0, 1.0)
         val injectionLoad = (inj / 8.0).coerceIn(0.0, 1.0)
         val target = if (loaded && !blow) (100 * rpmLoad * mapLoad * (0.35 + 0.65 * injectionLoad) *
-            (0.5 + c.intensity / 100.0)).coerceIn(0.0, 100.0) else 0.0
+            (c.intensity.coerceIn(0,100) / 70.0)).coerceIn(0.0, 100.0) else 0.0
         val tau = (if (target > turboVirtualBoost) c.fillMs else c.decayMs).coerceAtLeast(100) / 1000.0
         turboVirtualBoost += (1 - exp(-dt / tau)) * (target - turboVirtualBoost)
         if (blow) turboVirtualBoost *= 0.45
