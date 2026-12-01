@@ -18,7 +18,13 @@ android {
 
     buildFeatures { buildConfig = true }
 
-    testOptions { unitTests.isIncludeAndroidResources = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            // Use Maven Central's canonical endpoint for Robolectric runtime downloads.
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+        }
+    }
 
     buildTypes {
         release {
