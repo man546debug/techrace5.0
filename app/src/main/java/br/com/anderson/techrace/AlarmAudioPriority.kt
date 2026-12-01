@@ -1,14 +1,10 @@
 package br.com.anderson.techrace
 
 import android.media.AudioManager
-import kotlin.math.log10
-import kotlin.math.roundToInt
 
-/** Gain above unity is an audio effect, never an out-of-range MediaPlayer volume. */
+/** Normal MediaPlayer gain only; no effects and no amplification above 100%. */
 object AlarmGain {
     fun playerVolume(percent: Int): Float = percent.coerceIn(0,100) / 100f
-    fun boostMillibels(percent: Int): Int = if (percent <= 100) 0 else
-        (2000 * log10(percent.coerceAtMost(200) / 100.0)).roundToInt()
 }
 
 /** Temporary stream changes. Restore only values still owned by this alert. */
@@ -24,11 +20,8 @@ class AlarmAudioPriority(private val audio: AudioManager) {
             if (applied != old) changes.add(Change(stream,old,applied))
         } catch (_: Exception) { /* Fixed-volume/vendor/DND policy: keep normal alarm playback. */ }
     }
-    fun begin(boosted: Boolean, duckMusic: Boolean) {
+    fun begin(duckMusic: Boolean) {
         end()
-        if (boosted) try {
-            change(AudioManager.STREAM_ALARM,audio.getStreamMaxVolume(AudioManager.STREAM_ALARM))
-        } catch (_: Exception) {}
         if (duckMusic) try {
             val before = audio.getStreamVolume(AudioManager.STREAM_ALARM)
             val music = audio.getStreamVolume(AudioManager.STREAM_MUSIC)

@@ -56,7 +56,7 @@ class TemperatureRepeatPlaybackTest {
             assertNull(player(alarms))
         } finally { alarms.close(); controller.pause().stop().destroy() }
     }
-    @Test fun extendedTemperatureVolumePersistsAndRpmRemainsIndependent() {
+    @Test fun normalTemperatureVolumePersistsAndRpmRemainsIndependent() {
         val controller=Robolectric.buildActivity(Activity::class.java).setup(); val activity=controller.get()
         val alarms=TelemetryAlarms(activity)
         try {
@@ -65,12 +65,12 @@ class TemperatureRepeatPlaybackTest {
             val sliders=widgets.filterIsInstance<SeekBar>()
             val temp=sliders.single { it.contentDescription.toString().contains("Temperatura") }
             val rpm=sliders.single { it.contentDescription.toString().contains("RPM") }
-            assertEquals(200,temp.max); assertEquals(100,rpm.max)
-            temp.progress=185; rpm.progress=35
+            assertEquals(100,temp.max); assertEquals(100,rpm.max)
+            temp.progress=85; rpm.progress=35
             widgets.filterIsInstance<CheckBox>().single { it.text.startsWith("Reduzir música") }.isChecked=false
             d.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             val next=TelemetryAlarms(activity)
-            assertEquals(185,next.volume(TelemetryAlarms.Kind.TEMPERATURE)); assertEquals(35,next.volume(TelemetryAlarms.Kind.RPM))
+            assertEquals(85,next.volume(TelemetryAlarms.Kind.TEMPERATURE)); assertEquals(35,next.volume(TelemetryAlarms.Kind.RPM))
             assertFalse(activity.getSharedPreferences("techrace_alarms",0).getBoolean("temperature_duck_music",true))
             next.close()
         } finally { alarms.close(); controller.pause().stop().destroy() }
@@ -87,8 +87,48 @@ class TemperatureRepeatPlaybackTest {
             alarms.start(); alarms.update(110,2000.0)
             assertNull(player(alarms)); assertEquals(10,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
             alarms.reset(); prefs.edit().putInt("temperature_volume",100).commit()
-            alarms.update(110,2000.0); assertEquals(2,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+            alarms.update(110,2000.0); shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(2,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
             alarms.stop(); assertNull(player(alarms)); assertEquals(10,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
         } finally { alarms.close(); controller.pause().stop().destroy() }
     }
+    @Test fun legacyBoostIsMigratedToNormalVolumeAndPlaybackNeverRaisesAlarmStream() {
+        val controller=Robolectric.buildActivity(Activity::class.java).setup(); val activity=controller.get()
+        val prefs=activity.getSharedPreferences("techrace_alarms",0)
+        prefs.edit().putInt("temperature_volume",200).putString("temperature_name","Meu aviso")
+            .putInt("rpm_volume",35).putBoolean("temperature_enabled",true).commit()
+        val alarms=TelemetryAlarms(activity)
+        try {
+            ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(800,0) }
+            assertEquals(100,prefs.getInt("temperature_volume",0))
+            assertEquals("Meu aviso",alarms.soundName(TelemetryAlarms.Kind.TEMPERATURE))
+            assertEquals(35,alarms.volume(TelemetryAlarms.Kind.RPM))
+            val audio=activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audio.setStreamVolume(AudioManager.STREAM_ALARM,2,0)
+            alarms.start(); alarms.update(110,2000.0); shadowOf(Looper.getMainLooper()).idle()
+            assertNotNull(player(alarms)); assertTrue(player(alarms)!!.isPlaying)
+            assertEquals(2,audio.getStreamVolume(AudioManager.STREAM_ALARM))
+            alarms.stopSound(); assertEquals(2,audio.getStreamVolume(AudioManager.STREAM_ALARM))
+        } finally { alarms.close(); controller.pause().stop().destroy() }
+    }
+    @Test fun temperaturePreviewSurvivesColdDisabledAndStaleTelemetryForItsFullWindow() {
+        val controller=Robolectric.buildActivity(Activity::class.java).setup(); val activity=controller.get()
+        val alarms=TelemetryAlarms(activity)
+        try {
+            ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(800,0) }
+            alarms.start(); alarms.showSettings(); shadowOf(Looper.getMainLooper()).idle()
+            val d=ShadowAlertDialog.getLatestAlertDialog()
+            views(d.window!!.decorView).filterIsInstance<android.widget.Button>()
+                .single { it.text.toString()=="Testar som de Temperatura" }.performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNotNull(player(alarms))
+            alarms.update(30,1000.0); assertNotNull(player(alarms))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+            assertNotNull(player(alarms)); assertTrue(player(alarms)!!.isPlaying)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(5))
+            assertNull(player(alarms))
+            d.dismiss()
+        } finally { alarms.close(); controller.pause().stop().destroy() }
+    }
+
 }
