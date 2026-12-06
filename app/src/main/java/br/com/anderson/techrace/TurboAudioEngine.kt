@@ -126,7 +126,7 @@ class TurboAudioEngine(private val context: Context) {
                 pendingValve?.takeIf { it.first == id }?.let { pendingValve = null; playValveId(id, it.second) }
             }
         }
-        listOf(R.raw.turbo_pshh, R.raw.turbo_flutter, R.raw.turbo_ssqv, R.raw.turbo_short)
+        listOf(R.raw.turbo_natural, R.raw.turbo_flutter, R.raw.turbo_ssqv, R.raw.turbo_short)
             .forEachIndexed { index, resource -> soundIds[index] = p.load(context, resource, 1) }
     }
     fun valve(model: Int, volume: Int, path: String?) {

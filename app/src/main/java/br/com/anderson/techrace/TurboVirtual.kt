@@ -36,12 +36,20 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
         } else File(path).delete()
     }, { showSettings() })
 
+    /** Select the approved natural built-in sound once; keep explicit custom audio selections. */
+    private fun valveModel(): Int {
+        val current=prefs.getInt("model",0)
+        if(prefs.getBoolean("natural_sound_706",false)) return current
+        val selected=if(current==4) 4 else 0
+        prefs.edit().putInt("model",selected).putBoolean("natural_sound_706",true).commit()
+        return selected
+    }
     fun readConfig() = TurboConfig(
         enabled=prefs.getBoolean("enabled",false), whistle=prefs.getBoolean("whistle",true), valve=prefs.getBoolean("valve",true),
         whistleVolume=prefs.getInt("whistleVolume",50), valveVolume=prefs.getInt("valveVolume",50),
         startRpm=prefs.getInt("startRpm",1500), minMap=prefs.getInt("minMap",750), sensitivity=prefs.getInt("sensitivity",50),
         intensity=prefs.getInt("intensity",70), fillMs=prefs.getInt("fillMs",900), decayMs=prefs.getInt("decayMs",600),
-        cooldownMs=prefs.getInt("cooldownMs",1500), model=prefs.getInt("model",0), indicator=prefs.getBoolean("indicator",false),
+        cooldownMs=prefs.getInt("cooldownMs",1500), model=valveModel(), indicator=prefs.getBoolean("indicator",false),
         mapZeroVolts=prefs.getFloat("mapZeroVolts",0f).toDouble(),map1000Volts=prefs.getFloat("map1000Volts",2.5f).toDouble(),
         mapCalibration=MapCalibrationStore(activity).scale())
     fun calibrationChanged() { config=readConfig(); failed() }
@@ -120,7 +128,7 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
         slider("fillMs","Tempo de enchimento (menor = mais rápido)",c.fillMs,200,3000,"ms")
         slider("decayMs","Tempo de redução do assobio",c.decayMs,150,2500,"ms")
         slider("cooldownMs","Intervalo mínimo entre espirros",c.cooldownMs,500,5000,"ms")
-        val models=listOf("Blow Off • Pshhhh","Flutter • Stutututu","Aguda • estilo SSQV (síntese original)","Esportivo curto","Áudio personalizado")
+        val models=listOf("Natural • áudio aprovado","Flutter • Stutututu","Aguda • estilo SSQV (síntese original)","Esportivo curto","Áudio personalizado")
         box.addView(TextView(activity).apply { text="Modelo da válvula" })
         val selectedModel=Spinner(activity).apply { adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,models); setSelection(c.model.coerceIn(0,4)) }
         box.addView(selectedModel)

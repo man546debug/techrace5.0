@@ -48,6 +48,27 @@ class TurboIntegrationTest {
             assertFalse(c.enabled); assertEquals(24,c.whistleVolume); assertEquals(71,c.valveVolume); assertEquals(2200,c.startRpm)
         } finally { second.pause().stop().destroy() }
     }
+    @Test fun selectsApprovedNaturalSoundOnceAndKeepsLaterValveChoice() {
+        val prefs=org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("techrace_turbo",0)
+        prefs.edit().putInt("model",2).commit()
+        val first=Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            assertEquals(0,turbo(first.get()).readConfig().model)
+            prefs.edit().putInt("model",3).commit()
+        } finally { first.pause().stop().destroy() }
+        val second=Robolectric.buildActivity(MainActivity::class.java).setup()
+        try { assertEquals(3,turbo(second.get()).readConfig().model) }
+        finally { second.pause().stop().destroy() }
+    }
+    @Test fun naturalSoundUpgradePreservesCustomAudioSelection() {
+        val prefs=org.robolectric.RuntimeEnvironment.getApplication().getSharedPreferences("techrace_turbo",0)
+        prefs.edit().putInt("model",4).putString("valve_file","/my/valve.wav").commit()
+        val ctrl=Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            assertEquals(4,turbo(ctrl.get()).readConfig().model)
+            assertEquals("/my/valve.wav",prefs.getString("valve_file",null))
+        } finally { ctrl.pause().stop().destroy() }
+    }
     @Test fun bundledAlarmSoundsDifferAndExistingUserChoiceIsPreserved() {
         val c=Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
