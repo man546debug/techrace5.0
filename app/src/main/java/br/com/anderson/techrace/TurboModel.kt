@@ -13,9 +13,10 @@ data class TurboConfig(
     val cooldownMs: Int = 1500, val model: Int = 0, val indicator: Boolean = false,
     // The protocol exposes MAP volts, not a documented pressure transfer function.
     // User-adjustable endpoints; 0..2.5 V -> 0..1000 mbar is an ESTIMATE until calibrated.
-    val mapZeroVolts: Double = 0.0, val map1000Volts: Double = 2.5
+    val mapZeroVolts: Double = 0.0, val map1000Volts: Double = 2.5,
+    val mapCalibration: MapCalibration? = null
 ) {
-    fun mapEstimate(volts: Double) = (1000.0 * (volts - mapZeroVolts) /
+    fun mapEstimate(volts: Double) = mapCalibration?.pressure(volts) ?: (1000.0 * (volts - mapZeroVolts) /
         (map1000Volts - mapZeroVolts)).coerceIn(0.0, 1200.0)
 }
 

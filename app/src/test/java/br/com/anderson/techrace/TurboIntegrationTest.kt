@@ -48,15 +48,6 @@ class TurboIntegrationTest {
             assertFalse(c.enabled); assertEquals(24,c.whistleVolume); assertEquals(71,c.valveVolume); assertEquals(2200,c.startRpm)
         } finally { second.pause().stop().destroy() }
     }
-    @Test fun invalidMapCalibrationDoesNotPersist() {
-        val c=Robolectric.buildActivity(MainActivity::class.java).setup()
-        try {
-            val dialog=open(c.get()); val inputs=views(dialog.window!!.decorView).filterIsInstance<EditText>()
-            inputs[0].setText("2.3"); inputs[1].setText("1.0")
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-            assertTrue(dialog.isShowing); assertEquals(0.0,turbo(c.get()).readConfig().mapZeroVolts,0.0)
-        } finally { c.pause().stop().destroy() }
-    }
     @Test fun bundledAlarmSoundsDifferAndExistingUserChoiceIsPreserved() {
         val c=Robolectric.buildActivity(MainActivity::class.java).setup()
         try {

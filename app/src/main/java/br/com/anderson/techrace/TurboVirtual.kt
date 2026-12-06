@@ -42,7 +42,9 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
         startRpm=prefs.getInt("startRpm",1500), minMap=prefs.getInt("minMap",750), sensitivity=prefs.getInt("sensitivity",50),
         intensity=prefs.getInt("intensity",70), fillMs=prefs.getInt("fillMs",900), decayMs=prefs.getInt("decayMs",600),
         cooldownMs=prefs.getInt("cooldownMs",1500), model=prefs.getInt("model",0), indicator=prefs.getBoolean("indicator",false),
-        mapZeroVolts=prefs.getFloat("mapZeroVolts",0f).toDouble(),map1000Volts=prefs.getFloat("map1000Volts",2.5f).toDouble())
+        mapZeroVolts=prefs.getFloat("mapZeroVolts",0f).toDouble(),map1000Volts=prefs.getFloat("map1000Volts",2.5f).toDouble(),
+        mapCalibration=MapCalibrationStore(activity).scale())
+    fun calibrationChanged() { config=readConfig(); failed() }
     fun start() {
         visible=true; picker.start()
         if(config.enabled && config.valve) audio.prepareValves()
@@ -93,7 +95,7 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
         if(!visible) { reopen=true; return }
         val c=readConfig()
         val box=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL; setPadding(24,10,24,10) }
-        box.addView(TextView(activity).apply { text="Turbo Sound System • simulação sonora, sem alteração da ECU.\nMAP em mbar é ESTIMADO pela escala ajustável abaixo; o protocolo só informa volts. Não representa pressão real de turbo.\nFunciona com o app aberto e leituras reais. Alarmes têm prioridade. Os testes tocam mesmo com o simulador desativado." })
+        box.addView(TextView(activity).apply { text="Turbo Sound System • simulação sonora, sem alteração da ECU.\nMAP em mbar é ESTIMADO pela escala ajustável em Calibração do MAP; o protocolo só informa volts. Não representa pressão real de turbo.\nFunciona com o app aberto e leituras reais. Alarmes têm prioridade. Os testes tocam mesmo com o simulador desativado." })
         val checks=mutableMapOf<String,CheckBox>()
         fun check(key:String,label:String,value:Boolean) { checks[key]=CheckBox(activity).apply { text=label; isChecked=value; box.addView(this) } }
         check("enabled","Ativar Turbo Virtual",c.enabled); check("whistle","Ativar assobio da turbina",c.whistle)
@@ -122,29 +124,17 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
         box.addView(TextView(activity).apply { text="Modelo da válvula" })
         val selectedModel=Spinner(activity).apply { adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,models); setSelection(c.model.coerceIn(0,4)) }
         box.addView(selectedModel)
-        fun voltage(label:String,value:Double):EditText {
-            box.addView(TextView(activity).apply { text=label })
-            return EditText(activity).apply { inputType=android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
-                setText(value.toString()); setSingleLine(true); box.addView(this) }
-        }
-        val zero=voltage("Calibração MAP: tensão equivalente a 0 mbar (V)",c.mapZeroVolts)
-        val full=voltage("Calibração MAP: tensão equivalente a 1000 mbar (V)",c.map1000Volts)
-        box.addView(TextView(activity).apply { text="Padrão estimativo: 0 a 2,5 V = 0 a 1000 mbar. Ajuste apenas com referência confiável do sensor. Não é usada pressão atmosférica presumida." })
+        box.addView(TextView(activity).apply { text="A escala de pressão é ajustada em Configurações → Calibração do MAP. A mesma escala é usada no painel e nesta simulação." })
         val dialog=AlertDialog.Builder(activity).setTitle("Turbo Virtual")
             .setView(ScrollView(activity).apply { addView(box) }).setPositiveButton("Salvar",null).setNegativeButton("Fechar",null).create()
         fun save(checkCustom:Boolean = true):Boolean {
-            val z=zero.text.toString().replace(',','.').toDoubleOrNull()
-            val f=full.text.toString().replace(',','.').toDoubleOrNull()
-            if(z==null || f==null || !z.isFinite() || !f.isFinite() || z !in 0.0..2.4 || f !in 0.1..2.5 || f-z<.1) {
-                toast("Use tensões de 0 a 2,5 V, com intervalo mínimo de 0,1 V."); return false
-            }
             if(checkCustom && selectedModel.selectedItemPosition==4 && prefs.getString("valve_file",null)==null) {
                 toast("Selecione um áudio de espirro personalizado primeiro."); return false
             }
             val edit=prefs.edit()
             checks.forEach { (key,v)->edit.putBoolean(key,v.isChecked) }
             sliders.forEach { (key,v)->edit.putInt(key,v.first.progress+v.second) }
-            edit.putInt("model",selectedModel.selectedItemPosition).putFloat("mapZeroVolts",z.toFloat()).putFloat("map1000Volts",f.toFloat())
+            edit.putInt("model",selectedModel.selectedItemPosition)
             if(!edit.commit()) { toast("Não foi possível salvar o Turbo Virtual"); return false }
             config=readConfig(); failed()
             if(config.enabled && config.valve) audio.prepareValves()
@@ -176,7 +166,8 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
                 .setPositiveButton("Restaurar") { _,_->
                     audio.stop()
                     File(activity.filesDir,"turbo_audio").listFiles()?.forEach { it.delete() }
-                    prefs.edit().clear().commit(); config=readConfig(); failed(); dialog.dismiss(); showSettings()
+                    val oldZero=prefs.getFloat("mapZeroVolts",0f); val oldFull=prefs.getFloat("map1000Volts",2.5f)
+                    prefs.edit().clear().putFloat("mapZeroVolts",oldZero).putFloat("map1000Volts",oldFull).commit(); config=readConfig(); failed(); dialog.dismiss(); showSettings()
                 }
                 .setNegativeButton("Cancelar",null).show()
         } })

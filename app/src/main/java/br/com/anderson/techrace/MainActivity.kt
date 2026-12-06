@@ -1574,7 +1574,8 @@ class MainActivity : Activity() {
             "Permissão USB e abertura automática",
             "Registrar abastecimento",
             "Alarmes de temperatura e RPM",
-            "Turbo Virtual"
+            "Turbo Virtual",
+            "Calibração do MAP"
         )
         val padding = (16 * resources.displayMetrics.density).toInt()
         val header = LinearLayout(this).apply {
@@ -1640,6 +1641,10 @@ class MainActivity : Activity() {
                 16 -> showFuelingDialog()
                 17 -> telemetryAlarms.showSettings()
                 18 -> turboVirtual.showSettings()
+                19 -> MapCalibrationDialog(this) {
+                    turboVirtual.calibrationChanged()
+                    dashboard.invalidate()
+                }.show()
             }
         }.create()
         pdfButton.setOnClickListener {
