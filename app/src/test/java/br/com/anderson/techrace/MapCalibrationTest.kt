@@ -1,6 +1,7 @@
 package br.com.anderson.techrace
 
 import android.app.AlertDialog
+import android.os.Looper
 import android.view.*
 import android.widget.*
 import org.junit.Assert.*
@@ -9,6 +10,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlertDialog
 
@@ -62,16 +64,20 @@ class MapCalibrationTest {
         try {
             var saved=0
             MapCalibrationDialog(ctrl.get()) { saved++ }.show()
+            shadowOf(Looper.getMainLooper()).idle()
             val dialog=ShadowAlertDialog.getLatestAlertDialog()
             val fields=views(dialog.window!!.decorView).filterIsInstance<EditText>()
             fields[0].setText("0,4");fields[1].setText("200")
             fields[2].setText("2,49");fields[3].setText("970");fields[4].setText("1,2")
+            assertEquals("0,4",fields[0].text.toString())
+            assertEquals("2,49",fields[2].text.toString())
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             assertTrue(dialog.isShowing);assertEquals(0,saved)
             fields[4].setText("")
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
             assertFalse(dialog.isShowing);assertEquals(1,saved)
             MapCalibrationDialog(ctrl.get()) {}.show()
+            shadowOf(Looper.getMainLooper()).idle()
             val reopened=ShadowAlertDialog.getLatestAlertDialog()
             val inputs=views(reopened.window!!.decorView).filterIsInstance<EditText>()
             assertEquals("0.4",inputs[0].text.toString());assertEquals("970.0",inputs[3].text.toString())
