@@ -144,11 +144,15 @@ class BackgroundMonitoringTest {
             var switches=views(dialog.window!!.decorView).filterIsInstance<Switch>()
             assertEquals(2,switches.size);switches[0].isChecked=true;switches[1].isChecked=true
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(dialog.isShowing)
             assertFalse(settings.withAndroid);assertFalse(settings.minimized)
             settings.show(ctrl.get()) {};dialog=ShadowAlertDialog.getLatestAlertDialog()
             switches=views(dialog.window!!.decorView).filterIsInstance<Switch>()
             switches[0].isChecked=true;switches[1].isChecked=true
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(dialog.isShowing)
             assertTrue(StartupSettings(app).withAndroid);assertTrue(StartupSettings(app).minimized)
             settings.setWithAndroid(false)
             assertFalse(StartupSettings(app).withAndroid);assertTrue(StartupSettings(app).minimized)
