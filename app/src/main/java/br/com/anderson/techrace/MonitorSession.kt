@@ -37,6 +37,7 @@ class MonitorSession(private val context: Context) {
     @Volatile var uiOwner=false; private set
     var serviceActive=false; private set
     @Volatile private var epoch=0
+    private var closed=false
     private var inFlight=false
     private var failures=0
     private var reconnectAttempts=0
@@ -82,6 +83,14 @@ class MonitorSession(private val context: Context) {
             prefs.getInt("rpm_factor",1).toDouble(),data.rpm,data.injectionMs,data.correctionPercent,
             data.mapVoltage,data.lambdaMv,TechRaceDecoder.temperatureC(data.temperatureRaw) ?: "",
             data.raw6,data.raw4,data.temperatureRaw).joinToString(";"))
+    }
+    fun shutdown() {
+        if(closed) return
+        closed=true
+        serviceActive=false;epoch++;handler.removeCallbacksAndMessages(null)
+        onStatus=null;onIndicator=null;onServiceStopped=null
+        alarms.close();turbo.close()
+        ioExecutor.execute { closeConnection() };ioExecutor.shutdown();connectTimer.shutdownNow()
     }
     fun usbChanged(detachedId: Int?) {
         if(uiOwner || !serviceActive) return
@@ -169,6 +178,7 @@ class MonitorSession(private val context: Context) {
     @Suppress("MissingPermission")
     private fun open(t: ConnectionTarget, valid: ()->Boolean): SerialTransport {
         if(t.type=="bluetooth") {
+            if(android.os.Build.VERSION.SDK_INT>=31) check(context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)==android.content.pm.PackageManager.PERMISSION_GRANTED) { "Abra o painel para autorizar o Bluetooth" }
             val adapter=(context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
                 ?: error("Bluetooth indisponível")
             check(adapter.isEnabled) { "Ligue o Bluetooth no Android" }

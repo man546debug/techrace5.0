@@ -21,8 +21,8 @@ android {
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
-            // Use Maven Central's canonical endpoint for Robolectric runtime downloads.
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            // Allow CI to use the published Maven Central mirror when the canonical endpoint is rate-limited.
+            it.systemProperty("robolectric.dependency.repo.url", providers.gradleProperty("robolectricRepoUrl").getOrElse("https://repo.maven.apache.org/maven2"))
         }
     }
 

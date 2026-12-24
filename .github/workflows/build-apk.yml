@@ -34,7 +34,7 @@ jobs:
       - name: Testar protocolo e compilar APK
         run: |
           set -o pipefail
-          gradle --no-daemon testDebugUnitTest assembleDebug assembleRelease bundleRelease 2>&1 | tee build-output.log
+          gradle --no-daemon -ProbolectricRepoUrl=https://maven-central.storage-download.googleapis.com/maven2 testDebugUnitTest assembleDebug assembleRelease bundleRelease 2>&1 | tee build-output.log
 
       - name: Diagnóstico sem conteúdo do log
         if: failure()

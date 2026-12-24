@@ -111,6 +111,18 @@ class BackgroundMonitoringTest {
             assertTrue(good.commands.isNotEmpty());good.commands.forEach { assertArrayEquals(TechRaceProtocol.READ_LIVE_10,it) }
         } finally { stop(session) }
     }
+    @Test fun aCancelledBackgroundConnectionCannotReplaceTheForegroundOwner() {
+        savedReader();val session=app.monitor;val reader=Reader()
+        val entered=java.util.concurrent.CountDownLatch(1);val release=java.util.concurrent.CountDownLatch(1)
+        session.openTransport={ _,_-> entered.countDown();release.await(5,TimeUnit.SECONDS);reader }
+        try {
+            session.serviceStarted();shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(entered.await(5,TimeUnit.SECONDS))
+            session.attachUi();release.countDown()
+            session.ioExecutor.submit {}.get(5,TimeUnit.SECONDS);shadowOf(Looper.getMainLooper()).idle()
+            assertNull(session.transport);assertEquals(1,reader.closes);assertTrue(reader.commands.isEmpty())
+        } finally { release.countDown();stop(session) }
+    }
     @Test fun manualDisconnectAndPausedReadingAreRespectedInBackground() {
         savedReader();val session=app.monitor;val reader=Reader();var opens=0
         session.openTransport={ _,_-> opens++;reader }
