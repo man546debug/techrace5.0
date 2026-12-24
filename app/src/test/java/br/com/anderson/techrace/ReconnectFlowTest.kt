@@ -39,8 +39,10 @@ class ReconnectFlowTest {
     }
     private fun get(activity: MainActivity, name: String): Any? =
         MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.get(activity)
-    private fun set(activity: MainActivity, name: String, value: Any) =
-        MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.set(activity, value)
+    private fun set(activity: MainActivity, name: String, value: Any) {
+        if(name=="transport") MonitoringControl.session(activity).transport=value as SerialTransport
+        else MainActivity::class.java.getDeclaredField(name).apply { isAccessible=true }.set(activity,value)
+    }
     private fun drain(activity: MainActivity) {
         (get(activity, "ioExecutor") as ExecutorService).submit {}.get(5, TimeUnit.SECONDS)
         shadowOf(Looper.getMainLooper()).idle()

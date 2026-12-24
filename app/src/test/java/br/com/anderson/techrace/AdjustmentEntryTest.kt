@@ -21,8 +21,10 @@ import java.util.concurrent.TimeUnit
 class AdjustmentEntryTest {
     private fun get(a: MainActivity, name: String): Any? = MainActivity::class.java.getDeclaredField(name)
         .apply { isAccessible = true }.get(a)
-    private fun set(a: MainActivity, name: String, value: Any) = MainActivity::class.java.getDeclaredField(name)
-        .apply { isAccessible = true }.set(a, value)
+    private fun set(a: MainActivity, name: String, value: Any) {
+        if(name=="transport") MonitoringControl.session(a).transport=value as SerialTransport
+        else MainActivity::class.java.getDeclaredField(name).apply { isAccessible=true }.set(a,value)
+    }
     private fun views(v: View): List<View> = listOf(v) + if (v is ViewGroup)
         (0 until v.childCount).flatMap { views(v.getChildAt(it)) } else emptyList()
     private fun buttons(d: AlertDialog) = views(d.window!!.decorView).filterIsInstance<Button>().map { it.text.toString() }

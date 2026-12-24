@@ -8,10 +8,22 @@ import android.widget.*
 import java.io.File
 import kotlin.math.*
 
-class TurboVirtual(private val activity: Activity, private val indicator: (Boolean, Double) -> Unit) {
-    private val prefs=activity.getSharedPreferences("techrace_turbo",0)
+class TurboVirtual(private val context: Context, private val indicator: (Boolean, Double) -> Unit) {
+    private var host: Activity?=context as? Activity
+    private val activity: Activity get()=checkNotNull(host) { "A tela não está disponível" }
+    private var uiVisible=false
+    private var pickerInstance: TurboAudioPicker?=null
+    fun attachUi(activity: Activity) { host=activity;uiVisible=true }
+    fun hideUi() {
+        uiVisible=false; pickerInstance?.stop(); previewUntil=0;previewWhistle=false
+    }
+    fun detachUi(activity: Activity) {
+        if(host===activity) { hideUi();pickerInstance?.close();pickerInstance=null;host=null }
+    }
+
+    private val prefs=context.getSharedPreferences("techrace_turbo",0)
     private val model=TurboModel()
-    private val audio=TurboAudioEngine(activity)
+    private val audio=TurboAudioEngine(context)
     private val handler=Handler(Looper.getMainLooper())
     private var visible=false
     private var closed=false
@@ -26,13 +38,14 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
     private val noisy=object: BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) { failed(); audio.stop() }
     }
-    val picker=TurboAudioPicker(activity, { slot,path,name ->
+    val picker: TurboAudioPicker get()=pickerInstance ?: createPicker().also { pickerInstance=it }
+    private fun createPicker()=TurboAudioPicker(activity, { slot,path,name ->
         val old=prefs.getString("${slot}_file",null)
         val edit = prefs.edit().putString("${slot}_file",path).putString("${slot}_name",name)
         if(slot == "valve") edit.putInt("model",4)
         if(edit.commit()) {
             config=readConfig()
-            old?.let { File(it).takeIf { f -> f.parentFile==File(activity.filesDir,"turbo_audio") }?.delete() }
+            old?.let { File(it).takeIf { f -> f.parentFile==File(context.filesDir,"turbo_audio") }?.delete() }
         } else File(path).delete()
     }, { showSettings() })
 
@@ -51,22 +64,24 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
         intensity=prefs.getInt("intensity",70), fillMs=prefs.getInt("fillMs",900), decayMs=prefs.getInt("decayMs",600),
         cooldownMs=prefs.getInt("cooldownMs",1500), model=valveModel(), indicator=prefs.getBoolean("indicator",false),
         mapZeroVolts=prefs.getFloat("mapZeroVolts",0f).toDouble(),map1000Volts=prefs.getFloat("map1000Volts",2.5f).toDouble(),
-        mapCalibration=MapCalibrationStore(activity).scale())
+        mapCalibration=MapCalibrationStore(context).scale())
     fun calibrationChanged() { config=readConfig(); failed() }
     fun start() {
-        visible=true; picker.start()
+        if(host!=null) { uiVisible=true;picker.start() }
+        if(visible) { if(reopen && uiVisible) { reopen=false;showSettings() };return }
+        visible=true
         if(config.enabled && config.valve) audio.prepareValves()
-        if (Build.VERSION.SDK_INT>=33) activity.registerReceiver(noisy,IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),Context.RECEIVER_NOT_EXPORTED)
-        else { @Suppress("DEPRECATION") activity.registerReceiver(noisy,IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY)) }
+        if (Build.VERSION.SDK_INT>=33) context.registerReceiver(noisy,IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),Context.RECEIVER_NOT_EXPORTED)
+        else { @Suppress("DEPRECATION") context.registerReceiver(noisy,IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY)) }
         handler.removeCallbacks(tick)
         if(config.enabled) handler.post(tick)
         if(reopen) { reopen=false; showSettings() }
     }
     fun stop() {
-        visible=false; picker.stop(); handler.removeCallbacks(tick); failed(); audio.stop()
-        try { activity.unregisterReceiver(noisy) } catch (_: Exception) {}
+        visible=false; pickerInstance?.stop(); handler.removeCallbacks(tick); failed(); audio.stop()
+        try { context.unregisterReceiver(noisy) } catch (_: Exception) {}
     }
-    fun close() { closed=true; stop(); picker.close(); audio.close() }
+    fun close() { closed=true; stop(); pickerInstance?.close(); audio.close() }
     fun alarm(active: Boolean) { blocked=active; audio.setAlarmMuted(active) }
     fun failed() {
         model.reset(); output=TurboModel.Output(0.0,.7,false); lastSample=0; previewUntil=0
@@ -97,13 +112,13 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
             if(config.enabled || renderBoost>0.0 || now<previewUntil) handler.postDelayed(this,40)
         }
     }
-    private fun toast(s: String)=Toast.makeText(activity,s,Toast.LENGTH_LONG).show()
+    private fun toast(s: String)=Toast.makeText(context,s,Toast.LENGTH_LONG).show()
     fun showSettings() {
         if(closed) return
-        if(!visible) { reopen=true; return }
+        if(!uiVisible || host==null) { reopen=true; return }
         val c=readConfig()
         val box=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL; setPadding(24,10,24,10) }
-        box.addView(TextView(activity).apply { text="Turbo Sound System • simulação sonora, sem alteração da ECU.\nMAP em mbar é ESTIMADO pela escala ajustável em Calibração do MAP; o protocolo só informa volts. Não representa pressão real de turbo.\nFunciona com o app aberto e leituras reais. Alarmes têm prioridade. Os testes tocam mesmo com o simulador desativado." })
+        box.addView(TextView(activity).apply { text="Turbo Sound System • simulação sonora, sem alteração da ECU.\nMAP em mbar é ESTIMADO pela escala ajustável em Calibração do MAP; o protocolo só informa volts. Não representa pressão real de turbo.\nFunciona com o monitoramento ativo, inclusive em segundo plano, e leituras reais. Alarmes têm prioridade. Os testes tocam mesmo com o simulador desativado." })
         val checks=mutableMapOf<String,CheckBox>()
         fun check(key:String,label:String,value:Boolean) { checks[key]=CheckBox(activity).apply { text=label; isChecked=value; box.addView(this) } }
         check("enabled","Ativar Turbo Virtual",c.enabled); check("whistle","Ativar assobio da turbina",c.whistle)
@@ -156,7 +171,7 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
             button("Usar áudio original de $label") {
                 val old = prefs.getString("${slot}_file",null)
                 prefs.edit().remove("${slot}_file").remove("${slot}_name").commit()
-                old?.let { File(it).takeIf { f -> f.parentFile == File(activity.filesDir,"turbo_audio") }?.delete() }
+                old?.let { File(it).takeIf { f -> f.parentFile == File(context.filesDir,"turbo_audio") }?.delete() }
                 name.text="Áudio de $label: original incorporado"
                 if(slot=="valve" && selectedModel.selectedItemPosition==4) selectedModel.setSelection(0)
                 audio.stop()
@@ -173,7 +188,7 @@ class TurboVirtual(private val activity: Activity, private val indicator: (Boole
                 .setMessage("Somente as preferências do Turbo Virtual serão restauradas. O simulador ficará desativado.")
                 .setPositiveButton("Restaurar") { _,_->
                     audio.stop()
-                    File(activity.filesDir,"turbo_audio").listFiles()?.forEach { it.delete() }
+                    File(context.filesDir,"turbo_audio").listFiles()?.forEach { it.delete() }
                     val oldZero=prefs.getFloat("mapZeroVolts",0f); val oldFull=prefs.getFloat("map1000Volts",2.5f)
                     prefs.edit().clear().putFloat("mapZeroVolts",oldZero).putFloat("map1000Volts",oldFull).commit(); config=readConfig(); failed(); dialog.dismiss(); showSettings()
                 }

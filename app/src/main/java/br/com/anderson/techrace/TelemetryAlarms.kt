@@ -3,6 +3,7 @@ package br.com.anderson.techrace
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.Context
 import android.content.ActivityNotFoundException
 import android.content.ContentUris
 import android.content.pm.PackageManager
@@ -22,7 +23,13 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /** Local alerts only: never changes ECU configuration or uses the serial executor. */
-class TelemetryAlarms(private val activity: Activity) {
+class TelemetryAlarms(private val context: Context) {
+    private var host: Activity? = context as? Activity
+    private val activity: Activity get() = checkNotNull(host) { "A tela não está disponível" }
+    fun attachUi(activity: Activity) { host=activity }
+    fun hideUi() { visible=false; if(previewVolume!=null) stopSound() }
+    fun detachUi(activity: Activity) { if(host===activity) { hideUi();host=null } }
+
     companion object {
         const val PICK_TEMPERATURE = 531
         const val PICK_RPM = 532
@@ -36,7 +43,7 @@ class TelemetryAlarms(private val activity: Activity) {
         RPM("rpm", "RPM", "rpm", 6000, 500..15000)
     }
     var onPlaybackActive: ((Boolean) -> Unit)? = null
-    private val prefs = activity.getSharedPreferences("techrace_alarms", Activity.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("techrace_alarms", Activity.MODE_PRIVATE)
     init {
         // Migrate only the removed boost range; keep sounds, thresholds and other volumes.
         if (prefs.getInt("temperature_volume",100)>100)
@@ -46,7 +53,7 @@ class TelemetryAlarms(private val activity: Activity) {
     private val fileExecutor = Executors.newSingleThreadExecutor()
     private val temperature = ThresholdAlarm(3.0, repeatMs = 60000L)
     private val rpm = ThresholdAlarm(200.0, holdMs = 1000L)
-    private val audio = activity.getSystemService(Activity.AUDIO_SERVICE) as AudioManager
+    private val audio = context.getSystemService(Activity.AUDIO_SERVICE) as AudioManager
     private val queue = linkedSetOf<Kind>()
     private var player: MediaPlayer? = null
     private var playingKind: Kind? = null
@@ -70,7 +77,7 @@ class TelemetryAlarms(private val activity: Activity) {
     fun limit(kind: Kind) = prefs.getInt(key(kind, "limit"), kind.defaultLimit)
     fun volume(kind: Kind) = prefs.getInt(key(kind, "volume"), 100).coerceIn(0,100)
     fun soundName(kind: Kind) = prefs.getString(key(kind, "name"), "TechRace • ${kind.label} (incorporado)")!!
-    internal fun defaultSound(kind: Kind): Uri = Uri.parse("android.resource://${activity.packageName}/${if (kind == Kind.TEMPERATURE) R.raw.alarm_temperature else R.raw.alarm_rpm}")
+    internal fun defaultSound(kind: Kind): Uri = Uri.parse("android.resource://${context.packageName}/${if (kind == Kind.TEMPERATURE) R.raw.alarm_temperature else R.raw.alarm_rpm}")
 
     fun update(temperatureC: Int?, rpmValue: Double) {
         handler.removeCallbacks(stale)
@@ -109,14 +116,14 @@ class TelemetryAlarms(private val activity: Activity) {
         reset()
         fileExecutor.shutdown()
     }
-    private fun toast(message: String) = Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+    private fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
 
     fun showSettings() {
-        if (closed || activity.isFinishing || activity.isDestroyed) return
+        if (closed || host == null || activity.isFinishing || activity.isDestroyed) return
         if (!visible) { reopen = true; return }
         val box = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; setPadding(28, 12, 28, 12) }
         box.addView(TextView(activity).apply {
-            text = "Avisos com o app aberto e recebendo leituras reais. Temperatura: aviso imediato ao ultrapassar o limite e repetição a cada 1 minuto enquanto a leitura continuar acima dele. Cada aviso toca por 10 segundos, repetindo o arquivo se necessário. RPM: um aviso por ultrapassagem, por até 10 segundos. O RPM precisa permanecer acima do limite por mais de 1 segundo; picos isolados não acionam o som. Rearma ao cair 3 °C ou 200 rpm abaixo do limite.\n\nA temperatura é a indicada pelo sensor TechRace. Volume de 0 a 100%, com reprodução normal e sem amplificação extra. A opção abaixo reduz temporariamente a música durante o aviso, quando o aparelho permite, e restaura seu volume ao terminar."
+            text = "Avisos com o monitoramento ativo, inclusive em segundo plano, e recebendo leituras reais. Temperatura: aviso imediato ao ultrapassar o limite e repetição a cada 1 minuto enquanto a leitura continuar acima dele. Cada aviso toca por 10 segundos, repetindo o arquivo se necessário. RPM: um aviso por ultrapassagem, por até 10 segundos. O RPM precisa permanecer acima do limite por mais de 1 segundo; picos isolados não acionam o som. Rearma ao cair 3 °C ou 200 rpm abaixo do limite.\n\nA temperatura é a indicada pelo sensor TechRace. Volume de 0 a 100%, com reprodução normal e sem amplificação extra. A opção abaixo reduz temporariamente a música durante o aviso, quando o aparelho permite, e restaura seu volume ao terminar."
         })
         val checks = mutableMapOf<Kind, CheckBox>()
         val limits = mutableMapOf<Kind, EditText>()
@@ -269,7 +276,7 @@ class TelemetryAlarms(private val activity: Activity) {
     }
 
     private fun showAudioUnavailable(kind: Kind, message: String) {
-        if (closed || activity.isFinishing || activity.isDestroyed) return
+        if (closed || host == null || activity.isFinishing || activity.isDestroyed) return
         if (!visible) { reopen = true; return }
         AlertDialog.Builder(activity).setTitle("Seleção de áudio")
             .setMessage(message)
@@ -279,7 +286,7 @@ class TelemetryAlarms(private val activity: Activity) {
     }
 
     private fun browseAudio(kind: Kind, system: Boolean) {
-        if (closed || activity.isFinishing || activity.isDestroyed) return
+        if (closed || host == null || activity.isFinishing || activity.isDestroyed) return
         if (!visible) { pendingBrowse = kind to system; return }
         if (!system && activity.checkSelfPermission(audioPermission()) != PackageManager.PERMISSION_GRANTED) {
             activity.requestPermissions(arrayOf(audioPermission()),
@@ -294,7 +301,7 @@ class TelemetryAlarms(private val activity: Activity) {
             var failure: String? = null
             try {
                 val collection = if (system) MediaStore.Audio.Media.INTERNAL_CONTENT_URI else MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-                activity.contentResolver.query(collection,
+                context.contentResolver.query(collection,
                     arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DISPLAY_NAME),
                     null, null, MediaStore.Audio.Media.DISPLAY_NAME + " ASC")?.use { cursor ->
                     while (cursor.moveToNext() && entries.size < 2000) {
@@ -307,7 +314,7 @@ class TelemetryAlarms(private val activity: Activity) {
             val error = failure
             handler.post {
                 browsing = false
-                if (closed || activity.isFinishing || activity.isDestroyed) return@post
+                if (closed || host == null || activity.isFinishing || activity.isDestroyed) return@post
                 if (!visible) { pendingBrowse = kind to system; return@post }
                 if (entries.isEmpty() || error != null) {
                     if (system) {
@@ -349,13 +356,13 @@ class TelemetryAlarms(private val activity: Activity) {
             var name = "Áudio selecionado"
             var error: String? = null
             try {
-                activity.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     if (it.moveToFirst()) name = it.getString(0) ?: name
                 }
-                val dir = File(activity.filesDir, "alarm_audio").apply { mkdirs() }
+                val dir = File(context.filesDir, "alarm_audio").apply { mkdirs() }
                 val file = File.createTempFile(kind.key, ".audio", dir)
                 imported = file
-                activity.contentResolver.openInputStream(uri)?.use { source ->
+                context.contentResolver.openInputStream(uri)?.use { source ->
                     file.outputStream().use { dest ->
                         val buffer = ByteArray(8192); var total = 0L
                         while (true) {
@@ -391,7 +398,7 @@ class TelemetryAlarms(private val activity: Activity) {
                     if (saved) { old?.let { File(it).delete() }; toast("Som salvo neste aparelho") }
                     else { file.delete(); toast("Não foi possível salvar o som") }
                 }
-                if (!activity.isFinishing && !activity.isDestroyed) showSettings()
+                if (host != null && !activity.isFinishing && !activity.isDestroyed) showSettings()
             }
         }
     }
@@ -415,7 +422,7 @@ class TelemetryAlarms(private val activity: Activity) {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
             val path = prefs.getString(key(kind, "file"), null)
             val uri = path?.let { Uri.fromFile(File(it)) } ?: defaultSound(kind)
-            p.setDataSource(activity, uri)
+            p.setDataSource(context, uri)
             p.isLooping = kind == Kind.TEMPERATURE
             p.setOnPreparedListener {
                 if (player === it) {

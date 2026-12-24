@@ -10,9 +10,10 @@ import android.widget.ImageView
 
 /** Display the supplied brand artwork before opening the existing dashboard. */
 class SplashActivity : Activity() {
+    private var backgroundOnly=false
     private val handler = Handler(Looper.getMainLooper())
     private val openDashboard = Runnable {
-        if (!isFinishing && !isDestroyed) {
+        if (!backgroundOnly && !isFinishing && !isDestroyed) {
             startActivity(Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 if (intent?.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) {
@@ -26,6 +27,10 @@ class SplashActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if(StartupSettings(this).minimized && intent?.action!=android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED &&
+            intent?.action!=MonitoringControl.SHOW_PANEL && MonitoringControl.start(this)) {
+            backgroundOnly=true;finish();return
+        }
         val padding = (24 * resources.displayMetrics.density).toInt()
         setSafeContentView(ImageView(this).apply {
             setBackgroundColor(Color.WHITE)
@@ -38,7 +43,7 @@ class SplashActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        handler.postDelayed(openDashboard, 1400L)
+        if(!backgroundOnly) handler.postDelayed(openDashboard, 1400L)
     }
 
     override fun onPause() {

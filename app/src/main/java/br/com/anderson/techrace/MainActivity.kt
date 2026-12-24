@@ -53,14 +53,17 @@ class MainActivity : Activity() {
     private lateinit var telemetryAlarms: TelemetryAlarms
     private lateinit var turboVirtual: TurboVirtual
     // All port open/read/write/close operations belong to the same serial executor.
-    private var transport: SerialTransport? = null
+    private val session get()=MonitoringControl.session(this)
+    private var transport: SerialTransport?
+        get()=session.transport
+        set(value) { session.transport=value }
     private var activeBluetoothAddress: String? = null
     private var bluetoothListDialog: AlertDialog? = null
     private var bluetoothListAdapter: ArrayAdapter<String>? = null
     private val bluetoothDevices = linkedMapOf<String, BluetoothDevice>()
     private val bluetoothBondedAddresses = mutableSetOf<String>()
     private var bluetoothDiscoveryFinished = false
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private lateinit var ioExecutor: java.util.concurrent.ExecutorService
     private val handler = Handler(Looper.getMainLooper())
     @Volatile private var generation = 0
     @Volatile private var foreground = false
@@ -87,7 +90,7 @@ class MainActivity : Activity() {
     private var settingsTime = "--"
     private var moduleReport = "Nenhuma consulta realizada."
     private var snapshotTime = "--"
-    private val csvRows = java.util.ArrayDeque<String>()
+    private lateinit var csvRows: java.util.ArrayDeque<String>
     private var pendingExport: ByteArray? = null
     private var exportPreparing = false
     private var exportWriting = false
@@ -127,7 +130,7 @@ class MainActivity : Activity() {
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent == null) return
+            if (intent == null || !foreground) return
             val device = if (Build.VERSION.SDK_INT >= 33)
                 intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
             else {
@@ -185,13 +188,15 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ioExecutor=session.ioExecutor
+        csvRows=session.csvRows
+        firmwareVersion=session.firmware
         // Keep the display awake while this activity is visible; Android releases it in background.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Color.rgb(6, 9, 11)
         window.navigationBarColor = Color.rgb(6, 9, 11)
-        turboVirtual = TurboVirtual(this) { visible, boost -> dashboard.setTurboIndicator(visible, boost) }
-        telemetryAlarms = TelemetryAlarms(this)
-        telemetryAlarms.onPlaybackActive = { turboVirtual.alarm(it) }
+        turboVirtual = session.turbo
+        telemetryAlarms = session.alarms
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val filter = IntentFilter(actionUsbPermission).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -269,44 +274,85 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         foreground = true
-        telemetryAlarms.start()
-        turboVirtual.start()
-        if (demoMode) queueDemoStart()
+        session.attachUi()
+        telemetryAlarms.attachUi(this); turboVirtual.attachUi(this)
+        session.onIndicator={ visible,boost -> dashboard.setTurboIndicator(visible,boost) }
+        session.onServiceStopped={ explicit ->
+            if(foreground) {
+                if(explicit) disconnect() else connectionLost("Serviço de monitoramento interrompido")
+            }
+        }
+        telemetryAlarms.start();turboVirtual.start()
+        if(demoMode) queueDemoStart()
         else {
+            val current=session.target
+            if(transport!=null && current!=null) {
+                connected=true; activeDeviceId=session.usbDeviceId
+                activeBluetoothAddress=current.address.takeIf { current.type=="bluetooth" }
+                recovery.connected(current)
+                desiredReading=preferences.getBoolean("resume_reading",true)
+                polling=desiredReading;dashboard.connected=true;dashboard.autoReading=polling
+                firmwareVersion=session.firmware
+                session.freshData()?.let { data ->
+                    lastData=data;lastRx=session.lastRx
+                    lastValid=java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.getDefault()).format(java.util.Date(session.lastSampleMillis))
+                    dashboard.updateData(data)
+                } ?: dashboard.markCommunicationFailure()
+                settingsSnapshot=null // Never reuse a previous screen's EEPROM snapshot after handoff.
+                if(polling) handler.post(pollTask)
+            } else { connected=false;busy=false;restoreRecovery();scheduleReconnect() }
             consumeUsbLaunch()
-            scheduleReconnect()
+            if(preferences.getBoolean("operation_interrupted_background",false)) {
+                preferences.edit().remove("operation_interrupted_background").apply()
+                showText("Confira os ajustes da ECU", "Uma operação de ajuste foi interrompida quando a tela saiu de primeiro plano. Releia a ECU e confira o resultado antes de continuar. Nenhum comando de gravação será repetido automaticamente.")
+            }
+            if(preferences.getBoolean("connection_wanted",false)) MonitoringControl.start(this)
         }
     }
 
     override fun onStop() {
-        turboVirtual.stop()
-        telemetryAlarms.stop()
-        if (connected || connectingTarget != null || pendingDeviceId != null) recovery.lost()
-        foreground = false
+        val keepMonitoring=session.serviceActive && !demoMode
+        foreground=false
         stopBluetoothDiscovery()
-        handler.removeCallbacks(demoTask)
-        handler.removeCallbacks(reconnectTask)
-        disconnectTransport()
+        handler.removeCallbacks(demoTask);handler.removeCallbacks(reconnectTask)
+        if(keepMonitoring) {
+            if(writeInProgress || programmingMode!=null || pendingSerialAction)
+                preferences.edit().putBoolean("operation_interrupted_background",true).commit()
+            generation++ // Cancel foreground requests before handing the same serial executor to the service.
+            handler.removeCallbacks(pollTask);handler.removeCallbacks(programmingStatusTask)
+            adjustmentReadDialog?.dismiss();adjustmentReadDialog=null
+            ecuEditorDialog?.dismiss();ecuEditorDialog=null;settingsSnapshot=null
+            manualConfirmDialog?.dismiss();manualConfirmDialog=null
+            mapLoadDialog?.dismiss();mapLoadDialog=null
+            programmingDialog?.dismiss();programmingDialog=null
+            programmingMode=null;programmingSession=null;programmingRuntimeFlags=null
+            programmingStatusView=null;programmingSensorsView=null
+            pendingSerialAction=false;writeInProgress=false;busy=false;polling=false
+            resumePollingAfterProgramming=false;connectingTarget=null;pendingDeviceId=null
+            telemetryAlarms.hideUi();turboVirtual.hideUi()
+        } else {
+            if(connected || connectingTarget!=null || pendingDeviceId!=null) recovery.lost()
+            disconnectTransport();telemetryAlarms.stop();turboVirtual.stop()
+        }
+        session.onIndicator=null;session.onServiceStopped=null
+        session.leaveUi()
         super.onStop()
     }
 
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
-        connectionTimeoutExecutor.shutdown() // pending socket timeout still cancels a blocked connect
-        ioExecutor.shutdown() // finish the already queued close operation
-        exportExecutor.shutdown() // allow any already-started file save to finish
-        telemetryAlarms.close()
-        turboVirtual.close()
-        unregisterReceiver(receiver)
-        unregisterReceiver(bluetoothDiscoveryReceiver)
+        connectionTimeoutExecutor.shutdown()
+        // The serial executor, alarm state and audio engines belong to the process/service.
+        exportExecutor.shutdown()
+        telemetryAlarms.detachUi(this);turboVirtual.detachUi(this)
+        unregisterReceiver(receiver);unregisterReceiver(bluetoothDiscoveryReceiver)
         super.onDestroy()
     }
 
     private fun valid(token: Int) = token == generation && foreground
     private fun closePort() {
-        try { transport?.close() } catch (_: Exception) {}
-        transport = null
-        activeBluetoothAddress = null
+        session.closeConnection()
+        activeBluetoothAddress=null
     }
 
     private fun disconnect() {
@@ -426,6 +472,9 @@ class MainActivity : Activity() {
         dashboard.connected = true
         dashboard.connectionStatus = null
         recovery.connected(target)
+        session.opened(target,activeDeviceId)
+        MonitoringControl.start(this)
+        MonitoringControl.requestNotifications(this)
         preferences.edit().putBoolean("connection_wanted", true)
             .putBoolean("resume_reading", desiredReading)
             .putString("last_connection_type", target.type)
@@ -1575,7 +1624,9 @@ class MainActivity : Activity() {
             "Registrar abastecimento",
             "Alarmes de temperatura e RPM",
             "Turbo Virtual",
-            "Calibração do MAP"
+            "Calibração do MAP",
+            "Iniciar com o Android: ${if(StartupSettings(this).withAndroid) "ativado" else "desativado"}",
+            "Iniciar minimizado: ${if(StartupSettings(this).minimized) "ativado" else "desativado"}"
         )
         val padding = (16 * resources.displayMetrics.density).toInt()
         val header = LinearLayout(this).apply {
@@ -1641,6 +1692,7 @@ class MainActivity : Activity() {
                 16 -> showFuelingDialog()
                 17 -> telemetryAlarms.showSettings()
                 18 -> turboVirtual.showSettings()
+                20, 21 -> StartupSettings(this).show(this) { showConfig() }
                 19 -> MapCalibrationDialog(this) {
                     turboVirtual.calibrationChanged()
                     dashboard.invalidate()
@@ -2143,6 +2195,7 @@ class MainActivity : Activity() {
                         recovery.healthy()
                         val data = TechRaceDecoder.decode(payload, rpmCalibration)
                         lastData = data
+                        session.record(data,response.snapshot())
                         dashboard.updateData(data)
                         telemetryAlarms.update(TechRaceDecoder.temperatureC(data.temperatureRaw), data.rpm)
                         turboVirtual.update(data)
@@ -2173,6 +2226,11 @@ class MainActivity : Activity() {
             Modo: ${if (demoMode) "DEMO" else "REAL"}
             Conexão: ${if (connectionType == "bluetooth") "Bluetooth SPP" else "USB OTG"}
             APK: ${BuildConfig.VERSION_NAME}
+            Iniciar com o Android: ${StartupSettings(this).withAndroid}
+            Iniciar minimizado: ${StartupSettings(this).minimized}
+            Serviço em segundo plano: ${session.serviceActive}
+            Estado do serviço: ${session.status}
+            Inicialização: ${preferences.getString("monitor_start_error","sem erro registrado")}
             Reconexão automática: $automaticReconnectEnabled
             Recuperando conexão: ${recovery.recovering}
             Tentativas de reconexão: ${recovery.attempts}
@@ -2292,6 +2350,7 @@ class MainActivity : Activity() {
                     when (kind) {
                         0 -> {
                             firmwareVersion = "${result[0].toInt() and 255}.${result[1].toInt() and 255}"
+                            session.firmware=firmwareVersion
                             moduleReport = "Firmware informado: $firmwareVersion\n$wire"
                             toast("Firmware do módulo: $firmwareVersion")
                             // Load the EXE-equivalent option flags immediately after connecting.
