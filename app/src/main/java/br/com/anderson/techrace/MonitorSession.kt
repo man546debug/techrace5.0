@@ -83,6 +83,14 @@ class MonitorSession(private val context: Context) {
             data.mapVoltage,data.lambdaMv,TechRaceDecoder.temperatureC(data.temperatureRaw) ?: "",
             data.raw6,data.raw4,data.temperatureRaw).joinToString(";"))
     }
+    fun usbChanged(detachedId: Int?) {
+        if(uiOwner || !serviceActive) return
+        if(detachedId!=null && detachedId==usbDeviceId) {
+            epoch++;alarms.reset();turbo.failed()
+            ioExecutor.execute { closeConnection() }
+        }
+        schedule(100)
+    }
     private fun status(value: String) { status=value; onStatus?.invoke(value) }
     private fun active(token: Int)=serviceActive && !uiOwner && epoch==token
     private fun schedule(delay: Long) {

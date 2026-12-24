@@ -27,7 +27,7 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28])
 class BackgroundMonitoringTest {
-    private val app get()=RuntimeEnvironment.getApplication<TechRaceApplication>()
+    private val app: TechRaceApplication get()=RuntimeEnvironment.getApplication() as TechRaceApplication
     private fun prefs()=app.getSharedPreferences("techrace_settings",0)
     private fun savedReader() {
         prefs().edit().putBoolean("connection_wanted",true).putBoolean("resume_reading",true)
@@ -195,6 +195,21 @@ class BackgroundMonitoringTest {
         val ctrl=Robolectric.buildService(MonitoringService::class.java).create().startCommand(0,1)
         try { assertTrue(app.monitor.serviceActive);assertNotNull(shadowOf(ctrl.get()).lastForegroundNotification) }
         finally { ctrl.destroy() }
+    }
+    @Test @Config(sdk=[33]) fun deniedNotificationsKeepLauncherAccessibleForConfiguration() {
+        StartupSettings(app).setMinimized(true)
+        val ctrl=Robolectric.buildActivity(SplashActivity::class.java).setup()
+        try {
+            assertFalse(ctrl.get().isFinishing)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1500))
+            assertEquals(ComponentName(app,MainActivity::class.java),shadowOf(ctrl.get()).nextStartedActivity.component)
+        } finally { ctrl.pause().stop().destroy() }
+    }
+    @Test fun nonMinimizedLegacyBootCanOpenPanelAndStillStartsMonitoring() {
+        StartupSettings(app).setWithAndroid(true)
+        StartupReceiver().onReceive(app,Intent(Intent.ACTION_BOOT_COMPLETED))
+        assertEquals(ComponentName(app,MonitoringService::class.java),shadowOf(app).nextStartedService.component)
+        assertEquals(ComponentName(app,MainActivity::class.java),shadowOf(app).nextStartedActivity.component)
     }
     @Test fun rpmConfirmationSurvivesHidingUiAndWorksWithoutAnActivity() {
         ShadowMediaPlayer.setMediaInfoProvider { ShadowMediaPlayer.MediaInfo(800,0) }

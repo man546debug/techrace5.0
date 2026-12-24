@@ -197,6 +197,7 @@ class MainActivity : Activity() {
         window.navigationBarColor = Color.rgb(6, 9, 11)
         turboVirtual = session.turbo
         telemetryAlarms = session.alarms
+        telemetryAlarms.attachUi(this);turboVirtual.attachUi(this)
         usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val filter = IntentFilter(actionUsbPermission).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)

@@ -27,7 +27,7 @@ class SplashActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if(StartupSettings(this).minimized && intent?.action!=android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED &&
+        if(StartupSettings(this).minimized && MonitoringControl.notificationsAvailable(this) && intent?.action!=android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED &&
             intent?.action!=MonitoringControl.SHOW_PANEL && MonitoringControl.start(this)) {
             backgroundOnly=true;finish();return
         }

@@ -3,7 +3,7 @@ package br.com.anderson.techrace
 import android.os.SystemClock
 import java.util.concurrent.CancellationException
 
-/** Read-only transaction shared by visible and background monitoring. */
+/** Read-only service transaction using the same framing and timeouts as the dashboard. */
 object TelemetryExchange {
     fun read(port: SerialTransport, valid: () -> Boolean): Pair<ByteArray, ByteArray> {
         fun checkActive() { if(!valid()) throw CancellationException() }

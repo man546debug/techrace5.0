@@ -25,7 +25,7 @@ class StartupSettings(private val context: Context) {
         val box=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(28,12,28,12) }
         val boot=Switch(activity).apply { text="Iniciar com o Android";isChecked=withAndroid;box.addView(this) }
         val hidden=Switch(activity).apply { text="Iniciar minimizado • em segundo plano";isChecked=minimized;box.addView(this) }
-        box.addView(TextView(activity).apply { text="As duas opções ficam salvas neste aparelho.\n\nMinimizado: o monitoramento inicia sem abrir o painel. Toque na notificação TechRace para abrir o aplicativo ou encerrar o monitoramento. Os alarmes e o Turbo Virtual continuam usando leituras reais.\n\nConecte e autorize o leitor uma primeira vez. A reconexão usa somente o dispositivo salvo e respeita a opção Reconexão automática. Não há gravação automática de ajustes na ECU.\n\nAndroids recentes podem impedir que o painel apareça sozinho ao ligar; nesse caso use a notificação. Algumas multimídias exigem liberar a inicialização automática e retirar a restrição de bateria nas configurações do próprio aparelho. Forçar parada impede a inicialização até você abrir o app novamente." })
+        box.addView(TextView(activity).apply { text="As duas opções ficam salvas neste aparelho.\n\nMinimizado: o monitoramento inicia sem abrir o painel. Toque na notificação TechRace para abrir o aplicativo ou encerrar o monitoramento. Se as notificações estiverem desativadas, o ícone abrirá o painel para você poder configurar o aplicativo. Os alarmes e o Turbo Virtual continuam usando leituras reais.\n\nConecte e autorize o leitor uma primeira vez. A reconexão usa somente o dispositivo salvo e respeita a opção Reconexão automática. Não há gravação automática de ajustes na ECU.\n\nAndroids recentes podem impedir que o painel apareça sozinho ao ligar; nesse caso use a notificação. Algumas multimídias exigem liberar a inicialização automática e retirar a restrição de bateria nas configurações do próprio aparelho. Forçar parada impede a inicialização até você abrir o app novamente." })
         box.addView(Button(activity).apply { text="Configurações do aplicativo no Android";setOnClickListener {
             try { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:${context.packageName}"))) }
             catch (_: Exception) { Toast.makeText(context,"Abra as configurações do Android e selecione TechRace",Toast.LENGTH_LONG).show() }
@@ -34,7 +34,7 @@ class StartupSettings(private val context: Context) {
             .setView(ScrollView(activity).apply { addView(box) })
             .setPositiveButton("Salvar") { _,_ ->
                 val saved=prefs.edit().putBoolean("start_with_android",boot.isChecked).putBoolean("start_minimized",hidden.isChecked).commit()
-                if(saved) { MonitoringControl.requestNotifications(activity);afterSave() }
+                if(saved) { if(boot.isChecked || hidden.isChecked) MonitoringControl.requestNotifications(activity);afterSave() }
                 Toast.makeText(context,if(saved) "Preferências de inicialização salvas" else "Não foi possível salvar",Toast.LENGTH_LONG).show()
             }.setNegativeButton("Cancelar",null).show()
     }
@@ -51,6 +51,10 @@ object MonitoringControl {
             .createNotificationChannel(NotificationChannel(CHANNEL,"Monitoramento TechRace",NotificationManager.IMPORTANCE_LOW).apply {
                 description="Conexão com o módulo e monitoramento em segundo plano"
             })
+    }
+    fun notificationsAvailable(context: Context): Boolean {
+        if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) return false
+        return (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).areNotificationsEnabled()
     }
     fun canRun(context: Context): Boolean {
         if(Build.VERSION.SDK_INT<34) return true
